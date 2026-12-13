@@ -110,19 +110,9 @@ func (h *MessagesHandler) HandlePost(w http.ResponseWriter, r *http.Request) {
 		ReplyToID:       replyToID,
 	}
 
-	if err := h.Redis.SaveMessage(r.Context(), msg); err != nil {
+	if err := h.saveAndBroadcast(r.Context(), &msg); err != nil {
 		http.Error(w, "failed to save message", http.StatusInternalServerError)
 		return
-	}
-	hydrateReply(r.Context(), h.Redis, &msg)
-
-	// Render and publish via SSE.
-	// CurrentUserID is intentionally empty: the HTML is broadcast to every
-	// connected client, so owner-specific controls (edit/delete buttons) must
-	// not be baked in. The client applies them via JS using __currentUserID.
-	html, err := h.Renderer.RenderString("message.html", model.MessageView{Message: &msg, CurrentUserID: ""})
-	if err == nil {
-		_ = h.Redis.Publish(r.Context(), roomID, "msg:"+html)
 	}
 
 	// Track room membership and last-active timestamp.
@@ -133,22 +123,31 @@ func (h *MessagesHandler) HandlePost(w http.ResponseWriter, r *http.Request) {
 		_ = h.Redis.SetRoomViewing(ctx2, user.ID, roomID)
 	}()
 
-	// Async unread badge notifications to other room members.
-	go h.publishUnreadEvents(roomID, user.ID)
-
-	// Async unfurl.
-	if rawURL := urlRe.FindString(text); rawURL != "" {
-		go h.fetchAndPublishUnfurl(rawURL, msg.ID, roomID)
-	}
-
-	// Async Web Push notifications.
-	if h.Push != nil {
-		mentionedNames := extractMentionedNames(text)
-		go h.sendPushNotifications(msg, mentionedNames)
-	}
-
 	// Message delivered via SSE to all clients (including sender); no body needed.
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *MessagesHandler) saveAndBroadcast(ctx context.Context, msg *model.Message) error {
+	if err := h.Redis.SaveMessage(ctx, *msg); err != nil {
+		return err
+	}
+	hydrateReply(ctx, h.Redis, msg)
+
+	html, err := h.Renderer.RenderString("message.html", model.MessageView{Message: msg, CurrentUserID: ""})
+	if err == nil {
+		_ = h.Redis.Publish(ctx, msg.RoomID, "msg:"+html)
+	}
+
+	go h.publishUnreadEvents(msg.RoomID, msg.UserID)
+
+	if rawURL := urlRe.FindString(msg.Text); rawURL != "" {
+		go h.fetchAndPublishUnfurl(rawURL, msg.ID, msg.RoomID)
+	}
+
+	if h.Push != nil {
+		go h.sendPushNotifications(*msg, extractMentionedNames(msg.Text))
+	}
+	return nil
 }
 
 // extractMentionedNames returns the unique lowercased display names found in

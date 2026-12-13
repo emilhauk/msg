@@ -48,6 +48,7 @@ internal/
     notifications.go           # Push subscribe/unsubscribe, mute, VAPID key, room members
     profile.go                 # GET/PATCH/DELETE /user/profile; POST /user/identities/{provider}/disconnect
     reactions.go               # POST /rooms/{id}/messages/{msgID}/reactions — toggle, SSE broadcast
+    webhooks.go                # POST /hooks/{token} (unauthenticated); create/delete under /rooms/{id}/webhooks
     upload.go                  # GET /rooms/{id}/upload-url — presigned S3 PUT (optional)
     transcode.go               # POST /rooms/{id}/transcode — ffmpeg → H.264 MP4 → S3 (optional; needs ffmpeg)
     sse.go                     # GET /rooms/{id}/events — Redis Pub/Sub → SSE fan-out
@@ -112,6 +113,9 @@ DELETE  /rooms/{id}/messages/{msgID}       — delete own message → 204 + SSE 
 POST /rooms/{id}/messages/{msgID}/reactions — toggle emoji reaction → 204 + SSE reaction event
 GET  /rooms/{id}/members                   — room member list for @mention autocomplete
 DELETE /rooms/{id}/leave                   — leave room; if last member, deletes room + all messages → redirect /
+POST /rooms/{id}/webhooks                  — create incoming webhook (members only; form: name) → panel partial showing the URL once
+DELETE /rooms/{id}/webhooks/{webhookID}    — delete incoming webhook (members only) → panel partial
+POST /hooks/{token}                        — unauthenticated; text as form field or JSON {"text": "..."} → 204 (400 empty/too long, 404 unknown token)
 POST /rooms/{id}/active                    — record user as actively viewing room (updates last_active + viewing key)
 POST /rooms/{id}/inactive                  — clear viewing key immediately (called via sendBeacon on hide)
 GET  /rooms/{id}/upload-url?hash=&content_type=&content_length=  — presign S3 PUT (optional)
@@ -152,12 +156,14 @@ users:{uuid}:push_subscriptions         Hash    endpoint → subscriptionJSON (n
 users:{uuid}:mute_until                 String  unix ms timestamp or "forever"; TTL = mute duration (or none)
 users:{uuid}:sessions                   Set     session tokens for this user (no TTL; for cascade delete)
 users:{uuid}:last_room                  String  room ID most recently opened (no TTL); GET / redirects here if still accessible
-identities:{provider}:{providerUserID}  Hash    user_id, name, avatar_url (no TTL; provider profile data); provider is github, google, authentik, or bot (providerUserID = JWT sub)
+identities:{provider}:{providerUserID}  Hash    user_id, name, avatar_url (no TTL; provider profile data); provider is github, google, authentik, bot (providerUserID = JWT sub), or webhook (providerUserID = the webhook user's own uuid)
 name_index:{lowercase_name}             String  canonical uuid (no TTL; for display name uniqueness)
 rooms                                   ZSet    room IDs scored by creation time (unix seconds)
 rooms:{id}                              Hash    id, name
 rooms:{id}:messages                     ZSet    message IDs scored by created_at (unix ms); cleaned on write
 rooms:{id}:members                      ZSet    user IDs scored by last-post time (unix ms); no TTL
+rooms:{id}:webhooks                     Hash    webhook ID → "webhooks:{sha256-of-token}" key (no TTL)
+webhooks:{sha256-of-token}              Hash    id, room_id, created_by, created_at (ms); no TTL; the raw token is never stored
 rooms:{id}:events                       Pub/Sub SSE fan-out channel
 users:{uuid}:events                     Pub/Sub user-level SSE channel (unread badges, future cross-room events)
 messages:{msg-id}                       Hash    id, room_id, user_id, text, kind, attachments (JSON), reply_to (parent msg id or ""), created_at (ms); TTL 30 days
@@ -273,6 +279,18 @@ System messages:
 - Cannot be edited or deleted (handlers return 403)
 - Skip unfurl and reaction hydration
 - Preserve the real `UserID` for attribution; `Text` carries the display string
+
+---
+
+## Incoming Webhooks
+
+Slack-style, post-only, one room each. The URL `BASE_URL/hooks/{token}` is the credential: the token is 32 random bytes (hex), shown once in the create response, and only its SHA-256 is stored (`webhooks:{sha256}`), so a Redis dump holds no working URLs.
+
+Each webhook has its own author user: an ordinary `users:{uuid}` record with identity `webhook:{uuid}`, no email, no session, and not in `rooms:{id}:access`. The webhook ID is that user's UUID. Its display name is the webhook name, claimed through `redis.ClaimUniqueName` like any new user (a taken name gets a numeric suffix). Rendering, grouping and attribution need no special case.
+
+`HandleWebhook` posts through `MessagesHandler.saveAndBroadcast`, the same path as `HandlePost` (SSE, unread, unfurl, push), but does not touch `rooms:{id}:members`, `last_active` or `viewing`. Text only: no attachments, no `reply_to`. One webhook has many concurrent callers, so `HandleWebhook` reserves its message ID with `redis.ReserveMessageID` and bumps the millisecond on collision; `HandlePost` does not. `text` is read from the body only, never the query string. Limits: 64 KiB body, 4000 characters of text, 50-character name, 20 webhooks per room.
+
+Any room member may create or delete a webhook. Deleting removes the `webhooks:` key and the author user (`DeleteUser`), so its old messages render as "Unknown". `DeleteWebhook` only accepts IDs present in that room's `rooms:{id}:webhooks`; that lookup is what keeps it from deleting real users. `DeleteRoom` deletes the room's webhooks. Managed in the room panel (`room-panel.html`); other members' open panels do not live-update.
 
 ---
 

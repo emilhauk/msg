@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/emilhauk/msg/internal/model"
+	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -408,6 +409,26 @@ func (c *Client) ClaimNameIndex(ctx context.Context, name, userID string) (bool,
 		return true, nil
 	}
 	return false, nil
+}
+
+func (c *Client) ClaimUniqueName(ctx context.Context, baseName, userID string) string {
+	if baseName == "" {
+		baseName = "User"
+	}
+	if ok, _ := c.ClaimNameIndex(ctx, baseName, userID); ok {
+		return baseName
+	}
+	for i := 1; i <= 99; i++ {
+		candidate := baseName + strconv.Itoa(i)
+		if ok, _ := c.ClaimNameIndex(ctx, candidate, userID); ok {
+			return candidate
+		}
+	}
+	fallback := baseName + "-" + userID[:8]
+	if ok, _ := c.ClaimNameIndex(ctx, fallback, userID); !ok {
+		log.Warn().Str("baseName", baseName).Str("userID", userID).Msg("could not claim unique display name")
+	}
+	return fallback
 }
 
 // DeleteNameIndex releases a display name.
@@ -852,6 +873,14 @@ func (c *Client) SaveMessage(ctx context.Context, msg model.Message) error {
 	return err
 }
 
+func (c *Client) ReserveMessageID(ctx context.Context, id string) (bool, error) {
+	ok, err := c.rdb.HSetNX(ctx, "messages:"+id, "id", id).Result()
+	if err != nil || !ok {
+		return false, err
+	}
+	return true, c.rdb.Expire(ctx, "messages:"+id, messageTTL).Err()
+}
+
 // GetMessage retrieves a single message hash.
 func (c *Client) GetMessage(ctx context.Context, id string) (*model.Message, error) {
 	vals, err := c.rdb.HGetAll(ctx, "messages:"+id).Result()
@@ -962,6 +991,15 @@ func (c *Client) DeleteRoom(ctx context.Context, roomID string) error {
 	if err != nil {
 		return fmt.Errorf("redis: delete room: list messages: %w", err)
 	}
+	webhookIDs, err := c.rdb.HKeys(ctx, "rooms:"+roomID+":webhooks").Result()
+	if err != nil {
+		return fmt.Errorf("redis: delete room: list webhooks: %w", err)
+	}
+	for _, id := range webhookIDs {
+		if _, err := c.DeleteWebhook(ctx, roomID, id); err != nil {
+			return fmt.Errorf("redis: delete room: %w", err)
+		}
+	}
 	pipe := c.rdb.Pipeline()
 	for _, msgID := range msgIDs {
 		pipe.Del(ctx, "messages:"+msgID)
@@ -976,6 +1014,104 @@ func (c *Client) DeleteRoom(ctx context.Context, roomID string) error {
 	pipe.ZRem(ctx, "rooms", roomID)
 	_, err = pipe.Exec(ctx)
 	return err
+}
+
+// ---------------------------------------------------------------------------
+// Webhooks
+// ---------------------------------------------------------------------------
+
+const (
+	MaxWebhooksPerRoom = 20
+	webhookAvatarURL   = "/static/favicon.svg"
+)
+
+var ErrTooManyWebhooks = errors.New("redis: room has too many webhooks")
+
+func webhookKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return "webhooks:" + hex.EncodeToString(sum[:])
+}
+
+func (c *Client) CreateWebhook(ctx context.Context, roomID, name, createdByUserID string) (token string, err error) {
+	count, err := c.rdb.HLen(ctx, "rooms:"+roomID+":webhooks").Result()
+	if err != nil {
+		return "", fmt.Errorf("redis: create webhook: %w", err)
+	}
+	if count >= MaxWebhooksPerRoom {
+		return "", ErrTooManyWebhooks
+	}
+
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("redis: create webhook: %w", err)
+	}
+	token = hex.EncodeToString(b)
+	key := webhookKey(token)
+
+	id := uuid.New().String()
+	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	displayName := c.ClaimUniqueName(ctx, name, id)
+	if err := c.CreateUser(ctx, model.User{ID: id, Name: displayName, AvatarURL: webhookAvatarURL, CreatedAt: now}); err != nil {
+		_ = c.DeleteNameIndex(ctx, displayName)
+		return "", fmt.Errorf("redis: create webhook: %w", err)
+	}
+
+	pipe := c.rdb.TxPipeline()
+	pipe.HSet(ctx, "identities:webhook:"+id, "user_id", id, "name", displayName, "avatar_url", webhookAvatarURL)
+	pipe.SAdd(ctx, "users:"+id+":identities", "webhook:"+id)
+	pipe.HSet(ctx, key, "id", id, "room_id", roomID, "created_by", createdByUserID, "created_at", now)
+	pipe.HSet(ctx, "rooms:"+roomID+":webhooks", id, key)
+	if _, err := pipe.Exec(ctx); err != nil {
+		_ = c.DeleteUser(ctx, id)
+		return "", fmt.Errorf("redis: create webhook: %w", err)
+	}
+	return token, nil
+}
+
+func (c *Client) GetWebhookTarget(ctx context.Context, token string) (roomID string, author *model.User, err error) {
+	vals, err := c.rdb.HGetAll(ctx, webhookKey(token)).Result()
+	if err != nil || len(vals) == 0 {
+		return "", nil, err
+	}
+	author, err = c.GetUser(ctx, vals["id"])
+	if err != nil || author == nil {
+		return "", nil, err
+	}
+	return vals["room_id"], author, nil
+}
+
+func (c *Client) GetRoomWebhooks(ctx context.Context, roomID string) ([]*model.User, error) {
+	ids, err := c.rdb.HKeys(ctx, "rooms:"+roomID+":webhooks").Result()
+	if err != nil {
+		return nil, err
+	}
+	users, err := c.GetUsers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	hooks := make([]*model.User, 0, len(users))
+	for _, u := range users {
+		hooks = append(hooks, u)
+	}
+	sort.Slice(hooks, func(i, j int) bool { return hooks[i].Name < hooks[j].Name })
+	return hooks, nil
+}
+
+func (c *Client) DeleteWebhook(ctx context.Context, roomID, webhookID string) (found bool, err error) {
+	key, err := c.rdb.HGet(ctx, "rooms:"+roomID+":webhooks", webhookID).Result()
+	if errors.Is(err, goredis.Nil) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("redis: delete webhook: %w", err)
+	}
+	pipe := c.rdb.TxPipeline()
+	pipe.Del(ctx, key)
+	pipe.HDel(ctx, "rooms:"+roomID+":webhooks", webhookID)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return false, fmt.Errorf("redis: delete webhook: %w", err)
+	}
+	return true, c.DeleteUser(ctx, webhookID)
 }
 
 // ---------------------------------------------------------------------------
