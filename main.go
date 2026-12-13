@@ -129,6 +129,26 @@ func main() {
 		GitHubClientSecret: envOrDefault("GITHUB_CLIENT_SECRET", ""),
 		GoogleClientID:     envOrDefault("GOOGLE_CLIENT_ID", ""),
 		GoogleClientSecret: envOrDefault("GOOGLE_CLIENT_SECRET", ""),
+
+		AuthentikIssuer:       envOrDefault("AUTHENTIK_ISSUER", ""),
+		AuthentikClientID:     envOrDefault("AUTHENTIK_CLIENT_ID", ""),
+		AuthentikClientSecret: envOrDefault("AUTHENTIK_CLIENT_SECRET", ""),
+	}
+	if authHandler.AuthentikClientID != "" && authHandler.AuthentikIssuer == "" {
+		log.Fatal().Msg("AUTHENTIK_CLIENT_ID requires AUTHENTIK_ISSUER")
+	}
+
+	var bots *auth.BotVerifier
+	if issuer := envOrDefault("BOT_TOKEN_ISSUER", ""); issuer != "" {
+		bots = &auth.BotVerifier{
+			Issuer:   issuer,
+			Audience: envOrDefault("BOT_TOKEN_AUDIENCE", ""),
+			Group:    envOrDefault("BOT_TOKEN_GROUP", ""),
+		}
+		if bots.Audience == "" || bots.Group == "" {
+			log.Fatal().Msg("BOT_TOKEN_ISSUER requires BOT_TOKEN_AUDIENCE and BOT_TOKEN_GROUP")
+		}
+		log.Info().Str("issuer", issuer).Msg("bot auth: enabled")
 	}
 	passwordHandler := &auth.PasswordHandler{
 		Redis:            redis,
@@ -164,17 +184,18 @@ func main() {
 	}
 
 	profileHandler := &handler.ProfileHandler{
-		Redis:         redis,
-		Renderer:      renderer,
-		SessionSecret: sessionSecret,
-		Secure:        strings.HasPrefix(baseURL, "https://"),
-		GitHubEnabled: os.Getenv("GITHUB_CLIENT_ID") != "",
-		GoogleEnabled: os.Getenv("GOOGLE_CLIENT_ID") != "",
-		S3:            s3Client,
+		Redis:            redis,
+		Renderer:         renderer,
+		SessionSecret:    sessionSecret,
+		Secure:           strings.HasPrefix(baseURL, "https://"),
+		GitHubEnabled:    os.Getenv("GITHUB_CLIENT_ID") != "",
+		GoogleEnabled:    os.Getenv("GOOGLE_CLIENT_ID") != "",
+		AuthentikEnabled: authHandler.AuthentikClientID != "",
+		S3:               s3Client,
 	}
 
 	secure := strings.HasPrefix(baseURL, "https://")
-	authMW := middleware.RequireAuth(redis, sessionSecret, secure)
+	authMW := middleware.RequireAuth(redis, sessionSecret, secure, bots)
 
 	mux := http.NewServeMux()
 
@@ -234,10 +255,11 @@ func main() {
 			errMsg = "Invalid email or password."
 		}
 		renderer.Render(w, http.StatusOK, "login.html", map[string]any{
-			"ErrorMsg":            errMsg,
-			"PasswordAuthEnabled": enablePasswordLogin,
-			"GitHubAuthEnabled":   authHandler.GitHubClientID != "",
-			"GoogleAuthEnabled":   authHandler.GoogleClientID != "",
+			"ErrorMsg":             errMsg,
+			"PasswordAuthEnabled":  enablePasswordLogin,
+			"GitHubAuthEnabled":    authHandler.GitHubClientID != "",
+			"GoogleAuthEnabled":    authHandler.GoogleClientID != "",
+			"AuthentikAuthEnabled": authHandler.AuthentikClientID != "",
 		})
 	})
 	mux.HandleFunc("GET /auth/{provider}", authHandler.HandleLogin)

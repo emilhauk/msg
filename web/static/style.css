@@ -179,12 +179,14 @@ img { display: block; max-width: 100%; }
 }
 .btn--github:hover { opacity: .88; }
 
-.btn--google {
+.btn--google,
+.btn--authentik {
   background: var(--color-google);
   color: var(--color-text);
   border: 1px solid var(--color-google-border);
 }
-.btn--google:hover { background: var(--color-bg-subtle); }
+.btn--google:hover,
+.btn--authentik:hover { background: var(--color-bg-subtle); }
 
 .btn--discord {
   background: var(--color-discord);

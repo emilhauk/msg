@@ -46,6 +46,8 @@ Fill in `.env`:
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | [GitHub OAuth app](https://github.com/settings/developers) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | [Google OAuth credentials](https://console.cloud.google.com/apis/credentials) |
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` | [Discord application](https://discord.com/developers/applications) |
+| `AUTHENTIK_ISSUER` / `AUTHENTIK_CLIENT_ID` / `AUTHENTIK_CLIENT_SECRET` | Optional: sign in through an [authentik](https://goauthentik.io/) OIDC provider. Issuer is the provider's exact issuer URL, trailing slash included |
+| `BOT_TOKEN_ISSUER` / `BOT_TOKEN_AUDIENCE` / `BOT_TOKEN_GROUP` | Optional: accept bearer JWTs from bots. See [Bots](#bots) |
 | `OPEN_REGISTRATION` | `true` = anyone may log in; `false` (default) = allowlist only |
 | `ALLOW_LIST` | Comma-separated emails allowed when `OPEN_REGISTRATION=false` |
 | `MICROLINK_API_KEY` | Optional — only needed above the free tier |
@@ -61,7 +63,28 @@ OAuth callback URLs to register with each provider:
 http://localhost:8080/auth/github/callback
 http://localhost:8080/auth/google/callback
 http://localhost:8080/auth/discord/callback
+http://localhost:8080/auth/authentik/callback
 ```
+
+An authentik login is not checked against `ALLOW_LIST`. Restrict who may use the authentik application with a group binding in authentik instead. msg stores no email for an authentik login.
+
+### Bots
+
+A script can call msg with `Authorization: Bearer <JWT>` in place of a session cookie. msg accepts an RS256 JWT when all of these hold:
+
+- it is signed by a key in the JWKS of `BOT_TOKEN_ISSUER` (found through OIDC discovery)
+- `iss` equals `BOT_TOKEN_ISSUER` and `aud` contains `BOT_TOKEN_AUDIENCE`
+- `exp` is in the future
+- the `groups` claim contains `BOT_TOKEN_GROUP`
+
+Use an issuer that only bots get tokens from, not the one people sign in through. The first valid token for a subject creates a bot user named after `sub`. A bot starts with access to no rooms. To let it into one, create an invite link in the room panel and have the bot request it once:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" https://msg.example.com/join/<invite-token>
+curl -H "Authorization: Bearer $TOKEN" -d text='hello' https://msg.example.com/rooms/<room-id>/messages
+```
+
+A rejected token gets `401`, not a redirect to the login page.
 
 ### 3. Configure media uploads (optional)
 
