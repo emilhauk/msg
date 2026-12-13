@@ -157,7 +157,7 @@ func buildMux(rc *redisclient.Client, renderer *tmpl.Renderer, webFS fs.FS, secr
 		VAPIDPublicKey: "test-vapid-public-key",
 	}
 
-	authMW := middleware.RequireAuth(rc, secret, false)
+	authMW := middleware.RequireAuth(rc, secret, false, nil)
 	mux := http.NewServeMux()
 
 	// Static assets — needed for browser tests (SW registration, etc.).

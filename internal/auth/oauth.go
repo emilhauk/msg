@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -48,6 +49,10 @@ type Handler struct {
 	GitHubClientSecret string
 	GoogleClientID     string
 	GoogleClientSecret string
+
+	AuthentikIssuer       string
+	AuthentikClientID     string
+	AuthentikClientSecret string
 }
 
 // secure reports whether cookies should be restricted to HTTPS connections.
@@ -109,6 +114,28 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			url.QueryEscape(redirectURI),
 			url.QueryEscape(state),
 		)
+	case "authentik":
+		if h.AuthentikClientID == "" {
+			http.Redirect(w, r, "/login?error=unsupported_provider", http.StatusFound)
+			return
+		}
+		cfg, err := discover(r.Context(), h.AuthentikIssuer)
+		if err != nil {
+			log.Warn().Err(err).Msg("authentik: discovery")
+			http.Redirect(w, r, "/login?error=provider_unavailable", http.StatusFound)
+			return
+		}
+		state, err := h.initOAuthState(w, r)
+		if err != nil {
+			return
+		}
+		authURL = cfg.AuthorizationEndpoint + "?" + url.Values{
+			"client_id":     {h.AuthentikClientID},
+			"redirect_uri":  {h.BaseURL + "/auth/authentik/callback"},
+			"response_type": {"code"},
+			"scope":         {"openid profile"},
+			"state":         {state},
+		}.Encode()
 	default:
 		http.Redirect(w, r, "/login?error=unsupported_provider", http.StatusFound)
 		return
@@ -144,7 +171,7 @@ func (h *Handler) initOAuthState(w http.ResponseWriter, r *http.Request) (string
 // HandleCallback handles the OAuth provider callback.
 func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
-	if provider != "github" && provider != "google" {
+	if provider != "github" && provider != "google" && (provider != "authentik" || h.AuthentikClientID == "") {
 		http.Redirect(w, r, "/login?error=unsupported_provider", http.StatusFound)
 		return
 	}
@@ -195,7 +222,8 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "google":
-		accessToken, err := h.exchangeGoogleCode(r.Context(), code)
+		accessToken, err := exchangeCode(r.Context(), "https://oauth2.googleapis.com/token",
+			h.GoogleClientID, h.GoogleClientSecret, h.BaseURL+"/auth/google/callback", code)
 		if err != nil {
 			http.Redirect(w, r, "/login?error=token_exchange", http.StatusFound)
 			return
@@ -205,9 +233,16 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/login?error=fetch_user", http.StatusFound)
 			return
 		}
+	case "authentik":
+		identity, err = h.fetchAuthentikUser(r.Context(), code)
+		if err != nil {
+			log.Warn().Err(err).Msg("authentik: login")
+			http.Redirect(w, r, "/login?error=fetch_user", http.StatusFound)
+			return
+		}
 	}
 
-	if !h.checkAccess(identity.Email) {
+	if provider != "authentik" && !h.checkAccess(identity.Email) {
 		http.Redirect(w, r, "/login?error=access_denied", http.StatusFound)
 		return
 	}
@@ -455,27 +490,22 @@ func githubGet(ctx context.Context, accessToken, apiURL string, dst any) error {
 	return json.NewDecoder(resp.Body).Decode(dst)
 }
 
-// exchangeGoogleCode exchanges an authorization code for a Google access token.
-func (h *Handler) exchangeGoogleCode(ctx context.Context, code string) (string, error) {
-	redirectURI := h.BaseURL + "/auth/google/callback"
+func exchangeCode(ctx context.Context, tokenURL, clientID, clientSecret, redirectURI, code string) (string, error) {
 	body := url.Values{
-		"client_id":     {h.GoogleClientID},
-		"client_secret": {h.GoogleClientSecret},
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
 		"code":          {code},
 		"redirect_uri":  {redirectURI},
 		"grant_type":    {"authorization_code"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"https://oauth2.googleapis.com/token",
-		strings.NewReader(body.Encode()),
-	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(body.Encode()))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oidcHTTP.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -485,16 +515,46 @@ func (h *Handler) exchangeGoogleCode(ctx context.Context, code string) (string, 
 		AccessToken string `json:"access_token"`
 		Error       string `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
 		return "", err
 	}
 	if result.Error != "" {
-		return "", fmt.Errorf("google: %s", result.Error)
+		return "", fmt.Errorf("token endpoint: %s", result.Error)
 	}
 	if result.AccessToken == "" {
-		return "", fmt.Errorf("google: empty access token")
+		return "", fmt.Errorf("token endpoint: empty access token")
 	}
 	return result.AccessToken, nil
+}
+
+func (h *Handler) fetchAuthentikUser(ctx context.Context, code string) (*oauthIdentity, error) {
+	cfg, err := discover(ctx, h.AuthentikIssuer)
+	if err != nil {
+		return nil, err
+	}
+	accessToken, err := exchangeCode(ctx, cfg.TokenEndpoint,
+		h.AuthentikClientID, h.AuthentikClientSecret, h.BaseURL+"/auth/authentik/callback", code)
+	if err != nil {
+		return nil, err
+	}
+	var u struct {
+		Sub               string `json:"sub"`
+		Name              string `json:"name"`
+		PreferredUsername string `json:"preferred_username"`
+		Picture           string `json:"picture"`
+	}
+	if err := getJSON(ctx, cfg.UserinfoEndpoint, accessToken, &u); err != nil {
+		return nil, err
+	}
+	if u.Sub == "" {
+		return nil, fmt.Errorf("authentik: userinfo has no subject")
+	}
+	return &oauthIdentity{
+		Provider:       "authentik",
+		ProviderUserID: u.Sub,
+		Name:           cmp.Or(u.Name, u.PreferredUsername),
+		AvatarURL:      u.Picture,
+	}, nil
 }
 
 // fetchGoogleUser retrieves the authenticated user's profile from the Google

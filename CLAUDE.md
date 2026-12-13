@@ -19,7 +19,7 @@ A simple public chat-room web app built with Go and HTMX. Real-time via Server-S
 | Styling | Plain CSS | No Tailwind or CSS frameworks |
 | Real-time | Server-Sent Events | One `/events` SSE endpoint per room |
 | Storage | Redis | All state lives here; no SQL |
-| Auth | OAuth 2.0 | **GitHub only** (Google/Discord not implemented yet) |
+| Auth | OAuth 2.0 / OIDC | GitHub, Google, authentik (OIDC, optional); bots via bearer JWT (optional) |
 | Sessions | Signed cookies | HMAC-SHA256 token; 90-day TTL refreshed on each request |
 | Emoji picker | emoji-picker-element | jsDelivr CDN; cached in IndexedDB |
 | Link previews | Microlink API | Async, server-side; Redis-cached |
@@ -34,7 +34,8 @@ A simple public chat-room web app built with Go and HTMX. Real-time via Server-S
 main.go                        # Entry point: wire routes, seed room, serve
 internal/
   auth/
-    oauth.go                   # OAuth flow; GitHub only; HandleLogin, HandleCallback, HandleLogout
+    oauth.go                   # OAuth flow; github, google, authentik; HandleLogin, HandleCallback, HandleLogout
+    oidc.go                    # OIDC discovery; BotVerifier (bearer JWT → bot user)
     password.go                # Password auth; PasswordHandler.HandleLogin; POST /auth/password/login
     session.go                 # HMAC cookie sign/verify; SignToken, VerifyToken, SetCookie, ClearCookie
   handler/
@@ -52,7 +53,7 @@ internal/
     sse.go                     # GET /rooms/{id}/events — Redis Pub/Sub → SSE fan-out
     unfurl.go                  # fetchMicrolink(); isValidHTTPURL()
   middleware/
-    auth.go                    # RequireAuth middleware; UserFromContext()
+    auth.go                    # RequireAuth middleware (session cookie, or bearer JWT for bots); UserFromContext()
   model/
     types.go                   # User, Room, Message, Attachment, Reaction, Unfurl, MessageView
   redis/
@@ -96,7 +97,7 @@ Dockerfile / Dockerfile.prod   # Dev and production builds
 
 ```
 GET  /login                                — login page
-GET  /auth/{provider}                      — start OAuth (GitHub only)
+GET  /auth/{provider}                      — start OAuth (github, google, authentik)
 GET  /auth/{provider}/callback             — OAuth callback
 POST /auth/logout                          — clear session
 POST /auth/password/login                  — email+password login (only when ENABLE_PASSWORD_LOGIN=true)
@@ -151,7 +152,7 @@ users:{uuid}:push_subscriptions         Hash    endpoint → subscriptionJSON (n
 users:{uuid}:mute_until                 String  unix ms timestamp or "forever"; TTL = mute duration (or none)
 users:{uuid}:sessions                   Set     session tokens for this user (no TTL; for cascade delete)
 users:{uuid}:last_room                  String  room ID most recently opened (no TTL); GET / redirects here if still accessible
-identities:{provider}:{providerUserID}  Hash    user_id, name, avatar_url (no TTL; provider profile data)
+identities:{provider}:{providerUserID}  Hash    user_id, name, avatar_url (no TTL; provider profile data); provider is github, google, authentik, or bot (providerUserID = JWT sub)
 name_index:{lowercase_name}             String  canonical uuid (no TTL; for display name uniqueness)
 rooms                                   ZSet    room IDs scored by creation time (unix seconds)
 rooms:{id}                              Hash    id, name
@@ -180,6 +181,23 @@ email_index:{email}                     String  canonical uuid; no TTL; written 
 - Display name uniqueness is enforced by `name_index:{lowercase_name}` — one user may have a given name at a time.
 - Email is **sensitive**: must only be exposed by profile-page endpoints. Do not include it in session hashes, SSE payloads, or any response not scoped to the authenticated user's own profile.
 - Linking a second provider is done explicitly by a logged-in user (via `redis.LinkIdentity`); there is no automatic email-based merge.
+- Email also grants privilege (`JOIN_APPROVER`), so only a provider-verified email may be stored. An authentik login stores no email: its `email_verified` claim is whatever the scope mapping says, and users may be able to edit their own address.
+
+### Authentik login
+
+Enabled when `AUTHENTIK_CLIENT_ID` is set. Endpoints come from OIDC discovery at `AUTHENTIK_ISSUER` on every login (no cache). The flow is authorization code → token endpoint → userinfo, like Google. An authentik login skips `ALLOW_LIST`: access is gated by the application's group binding in authentik.
+
+### Bots
+
+Enabled when `BOT_TOKEN_ISSUER` is set (startup fails if audience or group is missing). `RequireAuth` treats `Authorization: Bearer <JWT>` as a bot login and answers an invalid token with `401` + `WWW-Authenticate: Bearer`, never a redirect. Without the header, cookie auth runs as before.
+
+`auth.BotVerifier` checks: RS256 signature against the issuer's JWKS, `iss`, `aud`, `exp` (required, 30 s leeway), and that the `groups` claim contains `BOT_TOKEN_GROUP`. The group check is msg's own and must stay: any authentik user can create an app password, and authentik may not apply the application's access policy to `client_credentials`, so the group claim is what stops a person from getting a bot token accepted.
+
+JWKS is cached in memory: refetched on an unknown `kid` or after 1 h, at most once a minute. If a refetch fails, the cached keys stay in use for up to 24 h, then every token is rejected until a fetch succeeds. The fetch runs under the verifier's lock, so other bearer requests wait for it (up to 20 s if the issuer hangs).
+
+`BOT_TOKEN_ISSUER` must be a provider used only for bots, separate from `AUTHENTIK_ISSUER`, so that a person's token is never a candidate.
+
+A bot is an ordinary user with a `bot:{sub}` identity, no email and no session, created on the first valid token and named after `sub` (cut to 50 characters). A bot user is a bot if and only if it has that identity; nothing but `BotVerifier` can link one. Bots reach every `RequireAuth` route. A bot joins a room through an invite link (`GET /join/{token}`).
 
 ---
 
@@ -328,7 +346,7 @@ No webpack, vite, or any frontend bundler. No TypeScript compilation. No Tailwin
 
 ## Decisions & Constraints
 
-- **GitHub OAuth only.** Handler rejects non-GitHub providers. Don't add Google/Discord without a deliberate decision.
+- **Login providers: GitHub, Google, authentik.** The handler rejects any other provider. Don't add one without a deliberate decision.
 - **Sidebar grouping.** Rooms with fewer than three members in `rooms:{id}:access` are shown under "Direct"; all others under "Groups". Heuristic only — no room kind field exists. Split happens in `HandleRoom` via `Room.Direct`, set by `GetAccessibleRooms`.
 - **Last room.** `HandleRoom` writes `users:{uuid}:last_room` on every render; `HandleRoot` prefers it over the newest room. PWA `start_url` is `/`, so app relaunch lands in the last room.
 - **No room-creation UI.** Rooms are seeded at startup only (`SeedRoom` in `main.go`). `bemro` is the only active room.
@@ -353,6 +371,16 @@ ALLOW_LIST             comma-separated emails permitted to log in
 
 GITHUB_CLIENT_ID
 GITHUB_CLIENT_SECRET
+GOOGLE_CLIENT_ID
+GOOGLE_CLIENT_SECRET
+
+AUTHENTIK_ISSUER       exact OIDC issuer URL incl. trailing slash, e.g. https://auth.example.com/application/o/msg/
+AUTHENTIK_CLIENT_ID    omit to disable authentik login
+AUTHENTIK_CLIENT_SECRET
+
+BOT_TOKEN_ISSUER       exact OIDC issuer URL of the bot provider; omit to disable bearer auth
+BOT_TOKEN_AUDIENCE     required with BOT_TOKEN_ISSUER; must appear in the token's aud
+BOT_TOKEN_GROUP        required with BOT_TOKEN_ISSUER; must appear in the token's groups claim
 
 MICROLINK_API_KEY      optional; only needed above Microlink free-tier limits
 

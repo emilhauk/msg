@@ -29,13 +29,14 @@ var avatarContentTypes = map[string]bool{
 
 // ProfileHandler handles user profile management endpoints.
 type ProfileHandler struct {
-	Redis         *redisclient.Client
-	Renderer      *tmpl.Renderer
-	SessionSecret []byte
-	Secure        bool
-	GitHubEnabled bool
-	GoogleEnabled bool
-	S3            *storage.S3Client
+	Redis            *redisclient.Client
+	Renderer         *tmpl.Renderer
+	SessionSecret    []byte
+	Secure           bool
+	GitHubEnabled    bool
+	GoogleEnabled    bool
+	AuthentikEnabled bool
+	S3               *storage.S3Client
 }
 
 type identityInfo struct {
@@ -215,7 +216,7 @@ func (h *ProfileHandler) HandleUpdateAvatar(w http.ResponseWriter, r *http.Reque
 func (h *ProfileHandler) HandleDisconnect(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
 	provider := r.PathValue("provider")
-	if provider != "github" && provider != "google" {
+	if provider != "github" && provider != "google" && provider != "authentik" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -308,6 +309,7 @@ func (h *ProfileHandler) buildProfileData(r *http.Request, userID, name, avatarU
 	providers := []providerDef{
 		{"github", "GitHub", h.GitHubEnabled},
 		{"google", "Google", h.GoogleEnabled},
+		{"authentik", "authentik", h.AuthentikEnabled},
 	}
 
 	connectedSet := make(map[string]bool)

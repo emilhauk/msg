@@ -42,6 +42,9 @@
         Continue with Google
       </a>
       {{end}}
+      {{if .Data.AuthentikAuthEnabled}}
+      <a href="/auth/authentik" class="btn btn--provider btn--authentik">Continue with authentik</a>
+      {{end}}
     </div>
 
     {{if .Data.PasswordAuthEnabled}}
