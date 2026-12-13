@@ -57,7 +57,9 @@ if (list) {
   // ResizeObserver on the inner content wrapper fires whenever images,
   // videos, or unfurl cards load and expand the layout.
   if (content && typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(snapUnlessScrolledUp).observe(content);
+    const ro = new ResizeObserver(snapUnlessScrolledUp);
+    ro.observe(content);
+    ro.observe(list);
   }
 
   // Fast path for text-only SSE messages: they insert a new DOM node but
