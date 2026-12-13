@@ -41,7 +41,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Biome check
+      - name: Lint JS
         run: npm run lint
 
   e2e:

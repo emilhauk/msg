@@ -13,7 +13,7 @@ test-go:
 test-e2e:
 	go test ./internal/browser/... -v -timeout 120s
 
-# JS lint via Biome.
+# JS lint via oxlint.
 lint:
 	npm run lint
 

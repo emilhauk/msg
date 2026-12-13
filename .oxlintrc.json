@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "rules": {
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-template": "warn",
+    "no-unused-vars": ["warn", { "caughtErrorsIgnorePattern": "^_" }]
+  }
+}

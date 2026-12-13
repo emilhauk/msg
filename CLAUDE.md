@@ -450,7 +450,7 @@ go build -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" .
 make test                                              # lint + Go (short) + E2E browser
 go test ./... -race -timeout 60s -count=1 -short      # unit/integration only
 go test ./internal/browser/... -v -timeout 120s       # E2E browser (go-rod / headless Chromium)
-npm run lint                                           # JS linting (Biome)
+npm run lint                                           # JS linting (oxlint)
 ```
 
 **Shared test helpers** — `internal/testutil/testutil.go`:
