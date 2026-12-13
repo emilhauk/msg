@@ -194,7 +194,7 @@ func (v *BotVerifier) User(ctx context.Context, redis *redisclient.Client, raw s
 	name = name[:min(len(name), maxNameLen)]
 	user := model.User{
 		ID:        userID,
-		Name:      uniqueDisplayName(ctx, string(name), userID, redis),
+		Name:      redis.ClaimUniqueName(ctx, string(name), userID),
 		CreatedAt: strconv.FormatInt(time.Now().UnixMilli(), 10),
 	}
 	if err := redis.CreateUser(ctx, user); err != nil {

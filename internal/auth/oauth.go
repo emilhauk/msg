@@ -311,7 +311,7 @@ func (h *Handler) createSession(ctx context.Context, w http.ResponseWriter, iden
 
 		// Claim a unique display name. The provider name is preferred, but if
 		// another user already has it we append a numeric suffix.
-		displayName := uniqueDisplayName(ctx, identity.Name, userID, h.Redis)
+		displayName := h.Redis.ClaimUniqueName(ctx, identity.Name, userID)
 
 		user = &model.User{
 			ID:        userID,
@@ -347,33 +347,6 @@ func (h *Handler) createSession(ctx context.Context, w http.ResponseWriter, iden
 	}
 	SetCookie(w, signed, h.secure())
 	return nil
-}
-
-// uniqueDisplayName claims a unique display name for a new user. It tries the
-// base name first, then appends numeric suffixes (1–99), and finally falls back
-// to a UUID prefix to guarantee uniqueness.
-func uniqueDisplayName(ctx context.Context, baseName, userID string, redis *redisclient.Client) string {
-	if baseName == "" {
-		baseName = "User"
-	}
-	// Try the exact provider name first.
-	if ok, _ := redis.ClaimNameIndex(ctx, baseName, userID); ok {
-		return baseName
-	}
-	// Try numeric suffixes.
-	for i := 1; i <= 99; i++ {
-		candidate := baseName + strconv.Itoa(i)
-		if ok, _ := redis.ClaimNameIndex(ctx, candidate, userID); ok {
-			return candidate
-		}
-	}
-	// Fallback: use the first 8 chars of the UUID.
-	fallback := baseName + "-" + userID[:8]
-	if ok, _ := redis.ClaimNameIndex(ctx, fallback, userID); ok {
-		return fallback
-	}
-	log.Warn().Str("baseName", baseName).Str("userID", userID).Msg("could not claim unique display name")
-	return fallback
 }
 
 // exchangeGitHubCode exchanges an authorization code for an access token.

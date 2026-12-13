@@ -243,6 +243,19 @@ docker run -p 8080:8080 --env-file .env \
     └── static/              # CSS
 ```
 
+## Incoming webhooks
+
+A script can post into a room without logging in. Open the room panel, create a webhook under **Webhooks**, and copy the URL. It is shown once.
+
+```sh
+curl -d text='Build passed' https://chat.example.com/hooks/<token>
+curl -H 'Content-Type: application/json' -d '{"text": "Build passed"}' https://chat.example.com/hooks/<token>
+```
+
+The response is `204` on success, `400` for empty text or text over 4000 characters, and `404` for an unknown or deleted webhook.
+
+A webhook can only post text to its one room. It cannot read messages, react or join rooms. The URL is the credential, so treat it like a password: anyone who has it can post. The token is part of the URL path and ends up in reverse proxy access logs. Deleting the webhook in the room panel makes the URL stop working at once. Any room member can create or delete webhooks. There is no rate limiting.
+
 ## Reverse proxy
 
 msg uses [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) for real-time delivery. SSE connections are long-lived and streaming, which requires specific reverse proxy configuration — the defaults are typically wrong.

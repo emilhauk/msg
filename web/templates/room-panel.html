@@ -100,6 +100,40 @@
   </section>
   {{end}}
 
+  <section class="room-panel__section">
+    <h2 class="room-panel__heading">Webhooks</h2>
+    {{if .WebhookURL}}
+    <p class="room-panel__hint">Copy this URL now. It is not shown again.</p>
+    <div class="room-panel__invite-link">
+      <code class="room-panel__invite-code" id="panel-webhook-url">{{.WebhookURL}}</code>
+      <button class="btn btn--sm" type="button"
+              onclick="navigator.clipboard.writeText(document.getElementById('panel-webhook-url').textContent).then(()=>{this.textContent='Copied!'})">Copy</button>
+    </div>
+    <p class="room-panel__hint">Post with <code>curl -d text=hello &lt;url&gt;</code></p>
+    {{end}}
+    {{range .Webhooks}}
+    <div class="room-panel__member">
+      <span class="room-panel__member-name">{{.Name}}</span>
+      <button class="btn btn--sm" type="button"
+              hx-delete="/rooms/{{$.Room.ID}}/webhooks/{{.ID}}"
+              hx-target="#room-panel"
+              hx-swap="innerHTML"
+              hx-confirm="Delete webhook {{.Name}}? Its URL stops working at once."
+              aria-label="Delete webhook {{.Name}}">Delete</button>
+    </div>
+    {{end}}
+    <form class="room-panel__add-form"
+          hx-post="/rooms/{{.Room.ID}}/webhooks"
+          hx-target="#room-panel"
+          hx-swap="innerHTML">
+      <input type="text" name="name" class="room-panel__invite-input"
+             placeholder="Webhook name…" aria-label="Webhook name"
+             maxlength="50" autocomplete="off" required>
+      <button class="btn btn--primary btn--sm" type="submit">Create</button>
+    </form>
+    <p class="room-panel__hint">A webhook URL lets a script post to this room without logging in. Anyone who has the URL can post.</p>
+  </section>
+
   {{/* ---- Leave room ---- */}}
   <section class="room-panel__section room-panel__section--leave">
     <button type="button" class="btn btn--sm leave-room-btn"

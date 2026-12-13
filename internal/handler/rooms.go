@@ -161,37 +161,51 @@ type roomPanelData struct {
 	CanInviteExternal bool          // user is in JoinApprovers
 	// InviteToken is set after HandleCreateInvite redirects back here.
 	InviteToken string
+	Webhooks    []*model.User
+	WebhookURL  string
 }
 
 // HandlePanel renders the room settings panel partial.
 // GET /rooms/{id}/panel
 func (h *RoomsHandler) HandlePanel(w http.ResponseWriter, r *http.Request) {
+	room, user := h.roomForMember(w, r)
+	if room == nil {
+		return
+	}
+	h.renderPanel(w, r, room, user, "")
+}
+
+func (h *RoomsHandler) roomForMember(w http.ResponseWriter, r *http.Request) (*model.Room, *model.User) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
 	room, err := h.Redis.GetRoom(r.Context(), roomID)
 	if err != nil || room == nil {
 		http.Error(w, "room not found", http.StatusNotFound)
-		return
+		return nil, nil
 	}
 	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return nil, nil
 	}
+	return room, user
+}
 
-	memberIDs, err := h.Redis.GetRoomAccessList(r.Context(), roomID)
+func (h *RoomsHandler) renderPanel(w http.ResponseWriter, r *http.Request, room *model.Room, user *model.User, webhookURL string) {
+	memberIDs, err := h.Redis.GetRoomAccessList(r.Context(), room.ID)
 	if err != nil {
 		http.Error(w, "failed to load members", http.StatusInternalServerError)
 		return
 	}
-	members, err := h.Redis.GetRoomMembersWithStatus(r.Context(), roomID, memberIDs)
+	members, err := h.Redis.GetRoomMembersWithStatus(r.Context(), room.ID, memberIDs)
 	if err != nil {
 		http.Error(w, "failed to load member status", http.StatusInternalServerError)
 		return
 	}
 
-	candidates, _ := h.Redis.GetInviteCandidates(r.Context(), roomID, user.ID)
+	candidates, _ := h.Redis.GetInviteCandidates(r.Context(), room.ID, user.ID)
+	webhooks, _ := h.Redis.GetRoomWebhooks(r.Context(), room.ID)
 
 	canInviteExternal := false
 	if len(h.JoinApprovers) > 0 {
@@ -210,6 +224,8 @@ func (h *RoomsHandler) HandlePanel(w http.ResponseWriter, r *http.Request) {
 		Candidates:        candidates,
 		CanInviteExternal: canInviteExternal,
 		InviteToken:       inviteToken,
+		Webhooks:          webhooks,
+		WebhookURL:        webhookURL,
 	})
 }
 
