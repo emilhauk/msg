@@ -26,10 +26,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	roomID      = "room-browser"
-	aliceUserID = "user-alice"
-	bobUserID   = "user-bob"
+var (
+	roomID      = testutil.UUID("room-browser")
+	aliceUserID = testutil.UUID("user-alice")
+	bobUserID   = testutil.UUID("user-bob")
 )
 
 var (

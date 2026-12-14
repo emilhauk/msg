@@ -4,17 +4,21 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog/log"
+
 	"github.com/emilhauk/msg/internal/auth"
 	"github.com/emilhauk/msg/internal/middleware"
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/tmpl"
 )
 
@@ -30,6 +34,7 @@ var avatarContentTypes = map[string]bool{
 // ProfileHandler handles user profile management endpoints.
 type ProfileHandler struct {
 	Redis            *redisclient.Client
+	Store            *store.Store
 	Renderer         *tmpl.Renderer
 	SessionSecret    []byte
 	Secure           bool
@@ -85,23 +90,13 @@ func (h *ProfileHandler) HandleUpdateName(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Atomically claim the new name index.
-	oldName := user.Name
-	if !strings.EqualFold(oldName, newName) {
-		claimed, err := h.Redis.ClaimNameIndex(r.Context(), newName, user.ID)
-		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
-			return
-		}
-		if !claimed {
-			data := h.buildProfileData(r, user.ID, user.Name, user.AvatarURL, "That name is already taken", false, false)
-			h.Renderer.RenderPartial(w, http.StatusOK, "profile.html", data)
-			return
-		}
-		_ = h.Redis.DeleteNameIndex(r.Context(), oldName)
+	err := h.Store.UpdateUserName(r.Context(), user.ID, newName)
+	if errors.Is(err, store.ErrNameTaken) {
+		data := h.buildProfileData(r, user.ID, user.Name, user.AvatarURL, "That name is already taken", false, false)
+		h.Renderer.RenderPartial(w, http.StatusOK, "profile.html", data)
+		return
 	}
-
-	if err := h.Redis.UpdateUserName(r.Context(), user.ID, newName); err != nil {
+	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -172,7 +167,7 @@ func (h *ProfileHandler) HandleUpdateAvatar(w http.ResponseWriter, r *http.Reque
 	// Validate the URL is from a linked identity, a valid S3 avatar, or empty.
 	isS3Avatar := false
 	if newAvatar != "" {
-		profiles, _ := h.Redis.GetIdentityProfiles(r.Context(), user.ID)
+		profiles, _ := h.Store.GetAccounts(r.Context(), user.ID)
 		valid := false
 		for _, p := range profiles {
 			if p.AvatarURL == newAvatar {
@@ -202,7 +197,7 @@ func (h *ProfileHandler) HandleUpdateAvatar(w http.ResponseWriter, r *http.Reque
 		newAvatar = base + "?v=" + hex.EncodeToString(b)
 	}
 
-	if err := h.Redis.UpdateUserAvatar(r.Context(), user.ID, newAvatar); err != nil {
+	if err := h.Store.UpdateUserAvatar(r.Context(), user.ID, newAvatar); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -221,14 +216,14 @@ func (h *ProfileHandler) HandleDisconnect(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	identities, err := h.Redis.GetUserIdentities(r.Context(), user.ID)
+	accounts, err := h.Store.GetAccounts(r.Context(), user.ID)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	hasPassword, _ := h.Redis.GetUserPassword(r.Context(), user.ID)
-	authMethodCount := len(identities)
+	hasPassword, _ := h.Store.GetUserPassword(r.Context(), user.ID)
+	authMethodCount := len(accounts)
 	if hasPassword != "" {
 		authMethodCount++
 	}
@@ -239,18 +234,10 @@ func (h *ProfileHandler) HandleDisconnect(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Find the matching identity to unlink.
-	found := false
-	for _, ident := range identities {
-		parts := strings.SplitN(ident, ":", 2)
-		if len(parts) == 2 && parts[0] == provider {
-			if err := h.Redis.UnlinkIdentity(r.Context(), user.ID, parts[0], parts[1]); err != nil {
-				http.Error(w, "failed to disconnect provider", http.StatusInternalServerError)
-				return
-			}
-			found = true
-			break
-		}
+	found, err := h.Store.UnlinkAccount(r.Context(), user.ID, provider)
+	if err != nil {
+		http.Error(w, "failed to disconnect provider", http.StatusInternalServerError)
+		return
 	}
 	if !found {
 		http.Error(w, "provider not connected", http.StatusBadRequest)
@@ -275,9 +262,17 @@ func (h *ProfileHandler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Redis.DeleteUser(r.Context(), user.ID); err != nil {
+	rooms, _ := h.Store.GetAccessibleRooms(r.Context(), user.ID)
+	if err := h.Store.DeleteUser(r.Context(), user.ID); err != nil {
 		http.Error(w, "failed to delete account", http.StatusInternalServerError)
 		return
+	}
+	roomIDs := make([]string, len(rooms))
+	for i, room := range rooms {
+		roomIDs[i] = room.ID
+	}
+	if err := h.Redis.DeleteUserData(r.Context(), user.ID, roomIDs); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Str("userID", user.ID).Msg("delete user: redis cleanup")
 	}
 
 	auth.ClearCookie(w, h.Secure)
@@ -286,15 +281,13 @@ func (h *ProfileHandler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *ProfileHandler) buildProfileData(r *http.Request, userID, name, avatarURL, nameError string, nameSuccess, avatarSuccess bool) profileData {
-	identities, _ := h.Redis.GetUserIdentities(r.Context(), userID)
-	hasPassword, _ := h.Redis.GetUserPassword(r.Context(), userID)
-	authMethodCount := len(identities)
+	profiles, _ := h.Store.GetAccounts(r.Context(), userID)
+	hasPassword, _ := h.Store.GetUserPassword(r.Context(), userID)
+	authMethodCount := len(profiles)
 	if hasPassword != "" {
 		authMethodCount++
 	}
 
-	// Fetch provider-stored names and avatars for connected identities.
-	profiles, _ := h.Redis.GetIdentityProfiles(r.Context(), userID)
 	profileMap := make(map[string]*model.IdentityDetail, len(profiles))
 	for i := range profiles {
 		profileMap[profiles[i].Provider] = &profiles[i]
@@ -312,25 +305,17 @@ func (h *ProfileHandler) buildProfileData(r *http.Request, userID, name, avatarU
 		{"authentik", "authentik", h.AuthentikEnabled},
 	}
 
-	connectedSet := make(map[string]bool)
-	for _, ident := range identities {
-		parts := strings.SplitN(ident, ":", 2)
-		if len(parts) == 2 {
-			connectedSet[parts[0]] = true
-		}
-	}
-
 	var infoList []identityInfo
 	for _, p := range providers {
-		if !p.enabled && !connectedSet[p.key] {
+		if !p.enabled && profileMap[p.key] == nil {
 			continue
 		}
 		info := identityInfo{
 			Provider:      p.key,
 			ProviderLabel: p.label,
-			Connected:     connectedSet[p.key],
 		}
 		if detail, ok := profileMap[p.key]; ok {
+			info.Connected = true
 			info.ProviderName = detail.Name
 			info.ProviderAvatar = detail.AvatarURL
 		}

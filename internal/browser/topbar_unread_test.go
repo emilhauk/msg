@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -23,16 +22,16 @@ func TestTopbarUnread_AppearsOnMobile(t *testing.T) {
 		t.Skip("skipping browser test in short mode")
 	}
 
-	const (
-		viewedRoom = "topbar-viewed"
-		otherRoom  = "topbar-other"
+	var (
+		viewedRoom = testutil.UUID("topbar-viewed")
+		otherRoom  = testutil.UUID("topbar-other")
 	)
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: viewedRoom, Name: "Viewed Room"})
 	ts.SeedRoom(t, model.Room{ID: otherRoom, Name: "Other Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, viewedRoom, alice.ID)
 	ts.GrantAccess(t, viewedRoom, bob.ID)
 	ts.GrantAccess(t, otherRoom, alice.ID)
@@ -89,18 +88,18 @@ func TestTopbarUnread_MultipleRooms(t *testing.T) {
 		t.Skip("skipping browser test in short mode")
 	}
 
-	const (
-		viewedRoom = "topbar-multi-viewed"
-		roomA      = "topbar-multi-a"
-		roomB      = "topbar-multi-b"
+	var (
+		viewedRoom = testutil.UUID("topbar-multi-viewed")
+		roomA      = testutil.UUID("topbar-multi-a")
+		roomB      = testutil.UUID("topbar-multi-b")
 	)
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: viewedRoom, Name: "Main"})
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Room A"})
 	ts.SeedRoom(t, model.Room{ID: roomB, Name: "Room B"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	for _, rid := range []string{viewedRoom, roomA, roomB} {
 		ts.GrantAccess(t, rid, alice.ID)
 		ts.GrantAccess(t, rid, bob.ID)
@@ -146,16 +145,16 @@ func TestTopbarUnread_ClearsOnBadgeClick(t *testing.T) {
 		t.Skip("skipping browser test in short mode")
 	}
 
-	const (
-		viewedRoom = "topbar-clear-viewed"
-		otherRoom  = "topbar-clear-other"
+	var (
+		viewedRoom = testutil.UUID("topbar-clear-viewed")
+		otherRoom  = testutil.UUID("topbar-clear-other")
 	)
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: viewedRoom, Name: "Current"})
 	ts.SeedRoom(t, model.Room{ID: otherRoom, Name: "Unread"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, viewedRoom, alice.ID)
 	ts.GrantAccess(t, viewedRoom, bob.ID)
 	ts.GrantAccess(t, otherRoom, alice.ID)
@@ -184,7 +183,7 @@ func TestTopbarUnread_ClearsOnBadgeClick(t *testing.T) {
 	// Click the sidebar link for the other room — this clears the badge.
 	// We prevent actual navigation to stay on the same page for assertion.
 	page.MustEval(`() => {
-		const link = document.querySelector('.room-sidebar__link[data-room-id="topbar-clear-other"]');
+		const link = document.querySelector('.room-sidebar__link[data-room-id="` + otherRoom + `"]');
 		link.addEventListener('click', e => e.preventDefault(), { once: true });
 		link.click();
 	}`)

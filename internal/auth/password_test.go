@@ -14,15 +14,14 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// seedPasswordUser creates a user with a password hash in miniredis.
+// seedPasswordUser creates a user with a password hash.
 func seedPasswordUser(t *testing.T, ts *testutil.TestServer, user model.User, password string) {
 	t.Helper()
 	ctx := context.Background()
-	require.NoError(t, ts.Redis.CreateUser(ctx, user))
-	require.NoError(t, ts.Redis.SetEmailIndex(ctx, user.Email, user.ID))
+	ts.SeedUser(t, user)
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.NoError(t, ts.Redis.SetUserPassword(ctx, user.ID, string(hash)))
+	require.NoError(t, ts.Store.SetUserPassword(ctx, user.ID, string(hash)))
 }
 
 func postLogin(t *testing.T, ts *testutil.TestServer, email, password string) *http.Response {
@@ -37,13 +36,13 @@ func postLogin(t *testing.T, ts *testutil.TestServer, email, password string) *h
 
 func TestPasswordLogin_Success(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	user := model.User{ID: "pw-user-1", Name: "Password User", Email: "pw@example.com"}
+	user := model.User{ID: testutil.UUID("pw-user-1"), Name: "Password User", Email: "pw@example.com"}
 	seedPasswordUser(t, ts, user, "correct-horse-battery-staple")
 
 	resp := postLogin(t, ts, "pw@example.com", "correct-horse-battery-staple")
 
 	assert.Equal(t, http.StatusFound, resp.StatusCode)
-	assert.Contains(t, resp.Header.Get("Location"), "/rooms/bemro")
+	assert.Equal(t, "/", resp.Header.Get("Location"))
 
 	// Verify a session cookie was set.
 	var sessionCookie *http.Cookie
@@ -59,7 +58,7 @@ func TestPasswordLogin_Success(t *testing.T) {
 
 func TestPasswordLogin_WrongPassword(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	user := model.User{ID: "pw-user-2", Name: "Password User", Email: "pw2@example.com"}
+	user := model.User{ID: testutil.UUID("pw-user-2"), Name: "Password User", Email: "pw2@example.com"}
 	seedPasswordUser(t, ts, user, "correct-password")
 
 	resp := postLogin(t, ts, "pw2@example.com", "wrong-password")
@@ -99,13 +98,12 @@ func TestPasswordLogin_AccessDenied_Unit(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 
 	// Seed a user and build a PasswordHandler with a restrictive allow list.
-	user := model.User{ID: "restricted-user", Name: "Restricted", Email: "restricted@example.com"}
+	user := model.User{ID: testutil.UUID("restricted-user"), Name: "Restricted", Email: "restricted@example.com"}
 	ctx := context.Background()
-	require.NoError(t, ts.Redis.CreateUser(ctx, user))
-	require.NoError(t, ts.Redis.SetEmailIndex(ctx, user.Email, user.ID))
+	ts.SeedUser(t, user)
 	hash, err := bcrypt.GenerateFromPassword([]byte("pass"), bcrypt.MinCost)
 	require.NoError(t, err)
-	require.NoError(t, ts.Redis.SetUserPassword(ctx, user.ID, string(hash)))
+	require.NoError(t, ts.Store.SetUserPassword(ctx, user.ID, string(hash)))
 
 	// The testutil server uses OpenRegistration=true, so calling the standard
 	// endpoint would succeed. Instead, call it against a manually wired handler

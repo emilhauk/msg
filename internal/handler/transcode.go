@@ -21,6 +21,7 @@ import (
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 const maxTranscodeBytes = 100 << 20
@@ -37,6 +38,7 @@ var FFmpegPath = "ffmpeg"
 // TranscodeHandler re-encodes browser-unfriendly videos (HEVC .mov) to H.264 MP4 and stores them in S3.
 type TranscodeHandler struct {
 	Redis *redisclient.Client
+	Store *store.Store
 	S3    *storage.S3Client
 }
 
@@ -46,7 +48,7 @@ func (h *TranscodeHandler) HandleTranscode(w http.ResponseWriter, r *http.Reques
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

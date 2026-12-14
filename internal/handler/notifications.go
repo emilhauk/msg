@@ -1,20 +1,33 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/emilhauk/msg/internal/middleware"
 	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/webpush"
 )
 
 // NotificationsHandler handles Web Push subscription management and mute settings.
 type NotificationsHandler struct {
 	Redis          *redisclient.Client
+	Store          *store.Store
 	Push           *webpush.Sender
 	VAPIDPublicKey string
+}
+
+func (h *NotificationsHandler) broadcastStatus(ctx context.Context, userID string) {
+	rooms, err := h.Store.GetAccessibleRooms(ctx, userID)
+	if err != nil {
+		return
+	}
+	for _, room := range rooms {
+		_ = h.Redis.BroadcastMemberStatus(ctx, room.ID, userID, true)
+	}
 }
 
 // HandleVAPIDPublicKey returns the VAPID public key so clients can subscribe.
@@ -54,11 +67,11 @@ func (h *NotificationsHandler) HandleSubscribe(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := h.Redis.SavePushSubscription(r.Context(), user.ID, sub.Endpoint, string(canonical)); err != nil {
+	if err := h.Store.SavePushSubscription(r.Context(), user.ID, sub.Endpoint, string(canonical)); err != nil {
 		http.Error(w, "failed to save subscription", http.StatusInternalServerError)
 		return
 	}
-	_ = h.Redis.BroadcastMemberStatusAllRooms(r.Context(), user.ID)
+	h.broadcastStatus(r.Context(), user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -74,11 +87,11 @@ func (h *NotificationsHandler) HandleUnsubscribe(w http.ResponseWriter, r *http.
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	if err := h.Redis.DeletePushSubscription(r.Context(), user.ID, body.Endpoint); err != nil {
+	if err := h.Store.DeletePushSubscription(r.Context(), user.ID, body.Endpoint); err != nil {
 		http.Error(w, "failed to remove subscription", http.StatusInternalServerError)
 		return
 	}
-	_ = h.Redis.BroadcastMemberStatusAllRooms(r.Context(), user.ID)
+	h.broadcastStatus(r.Context(), user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -116,7 +129,7 @@ func (h *NotificationsHandler) HandleSetMute(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to set mute", http.StatusInternalServerError)
 		return
 	}
-	_ = h.Redis.BroadcastMemberStatusAllRooms(r.Context(), user.ID)
+	h.broadcastStatus(r.Context(), user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -128,7 +141,7 @@ func (h *NotificationsHandler) HandleClearMute(w http.ResponseWriter, r *http.Re
 		http.Error(w, "failed to clear mute", http.StatusInternalServerError)
 		return
 	}
-	_ = h.Redis.BroadcastMemberStatusAllRooms(r.Context(), user.ID)
+	h.broadcastStatus(r.Context(), user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -163,7 +176,7 @@ func (h *NotificationsHandler) HandleRoomActive(w http.ResponseWriter, r *http.R
 	user := middleware.UserFromContext(r.Context())
 	roomID := r.PathValue("id")
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -187,7 +200,7 @@ func (h *NotificationsHandler) HandleRoomInactive(w http.ResponseWriter, r *http
 	user := middleware.UserFromContext(r.Context())
 	roomID := r.PathValue("id")
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -204,28 +217,24 @@ func (h *NotificationsHandler) HandleRoomMembers(w http.ResponseWriter, r *http.
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
-	memberIDs, err := h.Redis.GetRoomAccessList(r.Context(), roomID)
+	roomMembers, err := h.Store.GetRoomMembers(r.Context(), roomID)
 	if err != nil {
 		http.Error(w, "failed to get members", http.StatusInternalServerError)
 		return
 	}
 
-	members := make([]map[string]string, 0, len(memberIDs))
-	for _, id := range memberIDs {
-		u, err := h.Redis.GetUser(r.Context(), id)
-		if err != nil || u == nil {
-			continue
-		}
+	members := make([]map[string]string, 0, len(roomMembers))
+	for _, m := range roomMembers {
 		members = append(members, map[string]string{
-			"id":         u.ID,
-			"name":       u.Name,
-			"avatar_url": u.AvatarURL,
+			"id":         m.User.ID,
+			"name":       m.User.Name,
+			"avatar_url": m.User.AvatarURL,
 		})
 	}
 

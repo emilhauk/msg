@@ -9,12 +9,14 @@ import (
 	"github.com/emilhauk/msg/internal/middleware"
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/tmpl"
 )
 
 // ReactionsHandler handles emoji reactions on messages.
 type ReactionsHandler struct {
 	Redis    *redisclient.Client
+	Store    *store.Store
 	Renderer *tmpl.Renderer
 }
 
@@ -33,7 +35,7 @@ func (h *ReactionsHandler) HandleToggle(w http.ResponseWriter, r *http.Request) 
 	msgID := r.PathValue("msgID")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -66,13 +68,13 @@ func (h *ReactionsHandler) HandleToggle(w http.ResponseWriter, r *http.Request) 
 	// 1. Neutral (ReactedByMe=false for all) — used for the broadcast HTML so
 	//    every client gets the same markup and applies active styling client-side.
 	// 2. From the reacting user's perspective — to know which emojis they now have active.
-	neutralReactions, err := h.Redis.GetReactions(r.Context(), msgID, "")
+	neutralReactions, err := h.Redis.GetReactions(r.Context(), msgID, "", h.Store.GetUsers)
 	if err != nil {
 		http.Error(w, "failed to read reactions", http.StatusInternalServerError)
 		return
 	}
 
-	myReactions, _ := h.Redis.GetReactions(r.Context(), msgID, user.ID)
+	myReactions, _ := h.Redis.GetReactions(r.Context(), msgID, user.ID, h.Store.GetUsers)
 	reactedEmojis := make([]string, 0)
 	for _, rx := range myReactions {
 		if rx.ReactedByMe {

@@ -11,17 +11,15 @@ import (
 	"math/big"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/emilhauk/msg/internal/model"
-	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 const (
@@ -82,8 +80,6 @@ type BotVerifier struct {
 	keys    map[string]*rsa.PublicKey
 	fetched time.Time
 	tried   time.Time
-
-	createMu sync.Mutex
 }
 
 type botClaims struct {
@@ -175,33 +171,22 @@ func (v *BotVerifier) fetchKeys(ctx context.Context) (map[string]*rsa.PublicKey,
 	return keys, nil
 }
 
-func (v *BotVerifier) User(ctx context.Context, redis *redisclient.Client, raw string) (*model.User, error) {
+func (v *BotVerifier) User(ctx context.Context, st *store.Store, raw string) (*model.User, error) {
 	sub, err := v.Verify(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	if user, err := redis.GetUserByIdentity(ctx, botProvider, sub); err != nil || user != nil {
+	if user, err := st.GetUserByAccount(ctx, botProvider, sub); err != nil || user != nil {
 		return user, err
 	}
-
-	v.createMu.Lock()
-	defer v.createMu.Unlock()
-	if user, err := redis.GetUserByIdentity(ctx, botProvider, sub); err != nil || user != nil {
-		return user, err
-	}
-	userID := uuid.New().String()
 	name := []rune(sub)
 	name = name[:min(len(name), maxNameLen)]
-	user := model.User{
-		ID:        userID,
-		Name:      redis.ClaimUniqueName(ctx, string(name), userID),
-		CreatedAt: strconv.FormatInt(time.Now().UnixMilli(), 10),
+	user, err := st.CreateUserWithAccount(ctx, model.User{Name: string(name)}, botProvider, sub, sub, "")
+	if errors.Is(err, store.ErrAccountTaken) {
+		return st.GetUserByAccount(ctx, botProvider, sub)
 	}
-	if err := redis.CreateUser(ctx, user); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("create bot user: %w", err)
 	}
-	if err := redis.LinkIdentity(ctx, userID, botProvider, sub, sub, ""); err != nil {
-		return nil, fmt.Errorf("link bot identity: %w", err)
-	}
-	return &user, nil
+	return user, nil
 }

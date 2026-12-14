@@ -57,7 +57,7 @@ func createWebhook(t *testing.T, ts *testutil.TestServer, cookie *http.Cookie, n
 	m := hookTokenRe.FindStringSubmatch(body)
 	require.NotNil(t, m, "create response must show the webhook URL")
 
-	hooks, err := ts.Redis.GetRoomWebhooks(context.Background(), testRoom)
+	hooks, err := ts.Store.GetRoomWebhooks(context.Background(), testRoom)
 	require.NoError(t, err)
 	for _, h := range hooks {
 		if h.Name == name {
@@ -93,7 +93,7 @@ func TestWebhook_PostForm(t *testing.T) {
 	require.Len(t, msgs, 1)
 	assert.Equal(t, id, msgs[0].UserID)
 
-	member, err := ts.Redis.IsRoomAccessible(ctx, testRoom, id)
+	member, err := ts.Store.IsRoomAccessible(ctx, testRoom, id)
 	require.NoError(t, err)
 	assert.False(t, member, "webhook user must not be a room member")
 }
@@ -185,7 +185,7 @@ func TestWebhook_Delete(t *testing.T) {
 	resp, _ = do(t, "POST", ts.Server.URL+"/hooks/"+token, formType, "text=hi", nil)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	u, err := ts.Redis.GetUser(context.Background(), id)
+	u, err := ts.Store.GetUser(context.Background(), id)
 	require.NoError(t, err)
 	assert.Nil(t, u)
 
@@ -195,13 +195,13 @@ func TestWebhook_Delete(t *testing.T) {
 
 func TestWebhook_DeleteCannotTargetOrdinaryUsers(t *testing.T) {
 	ts, cookie := webhookServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 
 	resp, _ := do(t, "DELETE", ts.Server.URL+"/rooms/"+testRoom+"/webhooks/"+bob.ID, "", "", cookie)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	u, err := ts.Redis.GetUser(context.Background(), bob.ID)
+	u, err := ts.Store.GetUser(context.Background(), bob.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, u)
 }
@@ -218,9 +218,9 @@ func TestWebhook_NonMemberRefused(t *testing.T) {
 	resp, _ = do(t, "DELETE", ts.Server.URL+"/rooms/"+testRoom+"/webhooks/"+id, "", "", bobCookie)
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 
-	ts.SeedRoom(t, model.Room{ID: "room2", Name: "Bob's Room"})
-	ts.GrantAccess(t, "room2", bob.ID)
-	resp, _ = do(t, "DELETE", ts.Server.URL+"/rooms/room2/webhooks/"+id, "", "", bobCookie)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room2"), Name: "Bob's Room"})
+	ts.GrantAccess(t, testutil.UUID("room2"), bob.ID)
+	resp, _ = do(t, "DELETE", ts.Server.URL+"/rooms/"+testutil.UUID("room2")+"/webhooks/"+id, "", "", bobCookie)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	resp, _ = do(t, "POST", ts.Server.URL+"/rooms/"+testRoom+"/webhooks", formType, "name=anon", nil)
@@ -229,17 +229,18 @@ func TestWebhook_NonMemberRefused(t *testing.T) {
 	resp, _ = do(t, "POST", ts.Server.URL+"/hooks/"+token, formType, "text=still+works", nil)
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 
-	hooks, err := ts.Redis.GetRoomWebhooks(context.Background(), testRoom)
+	hooks, err := ts.Store.GetRoomWebhooks(context.Background(), testRoom)
 	require.NoError(t, err)
 	assert.Len(t, hooks, 1)
 }
 
-func TestWebhook_TokenStoredOnlyAsHash(t *testing.T) {
+func TestWebhook_StoredHashIsNotACredential(t *testing.T) {
 	ts, cookie := webhookServer(t)
 	token, _ := createWebhook(t, ts, cookie, "deploy-bot")
 
 	sum := sha256.Sum256([]byte(token))
-	assert.True(t, ts.MR.Exists("webhooks:"+hex.EncodeToString(sum[:])))
+	resp, _ := do(t, "POST", ts.Server.URL+"/hooks/"+hex.EncodeToString(sum[:]), formType, "text=hi", nil)
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 	assert.NotContains(t, ts.MR.Dump(), token)
 }
 
@@ -263,7 +264,7 @@ func TestWebhook_NameValidation(t *testing.T) {
 	resp, _ = do(t, "POST", target, formType, "name="+strings.Repeat("a", 51), cookie)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	createWebhook(t, ts, cookie, "Alice1")
 	resp, body := do(t, "POST", target, formType, "name=alice", cookie)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -280,8 +281,7 @@ func TestWebhook_RoomDeletionRemovesWebhooks(t *testing.T) {
 	resp, _ = do(t, "POST", ts.Server.URL+"/hooks/"+token, formType, "text=hi", nil)
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	u, err := ts.Redis.GetUser(context.Background(), id)
+	u, err := ts.Store.GetUser(context.Background(), id)
 	require.NoError(t, err)
 	assert.Nil(t, u)
-	assert.False(t, ts.MR.Exists("rooms:"+testRoom+":webhooks"))
 }

@@ -5,15 +5,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/rs/zerolog/log"
+
 	"github.com/emilhauk/msg/internal/middleware"
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/tmpl"
 )
 
 // RoomsHandler handles room page and room-management requests.
 type RoomsHandler struct {
 	Redis    *redisclient.Client
+	Store    *store.Store
 	Renderer *tmpl.Renderer
 	BaseURL  string
 	// JoinApprovers is the list of email addresses allowed to generate external
@@ -36,7 +40,7 @@ func (h *RoomsHandler) canInviteExternal(email string) bool {
 // "no rooms" page when the user has not yet been granted access to any room.
 func (h *RoomsHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
-	rooms, err := h.Redis.GetAccessibleRooms(r.Context(), user.ID)
+	rooms, err := h.Store.GetAccessibleRooms(r.Context(), user.ID)
 	if err == nil && len(rooms) > 0 {
 		dest := "/rooms/" + rooms[0].ID
 		if last, _ := h.Redis.GetLastRoom(r.Context(), user.ID); last != "" {
@@ -74,7 +78,7 @@ func (h *RoomsHandler) HandleRoom(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	room, err := h.Redis.GetRoom(r.Context(), roomID)
+	room, err := h.Store.GetRoom(r.Context(), roomID)
 	if err != nil || room == nil {
 		h.Renderer.RenderError(w, http.StatusNotFound, tmpl.ErrorData{
 			User:    user,
@@ -84,7 +88,7 @@ func (h *RoomsHandler) HandleRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		h.Renderer.RenderError(w, http.StatusForbidden, tmpl.ErrorData{
 			User:    user,
@@ -100,7 +104,7 @@ func (h *RoomsHandler) HandleRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := hydrateMessages(r.Context(), h.Redis, msgs, user.ID); err != nil {
+	if err := hydrateMessages(r.Context(), h.Redis, h.Store, msgs, user.ID); err != nil {
 		http.Error(w, "failed to load message data", http.StatusInternalServerError)
 		return
 	}
@@ -116,7 +120,7 @@ func (h *RoomsHandler) HandleRoom(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = h.Redis.SetLastRoom(r.Context(), user.ID, roomID)
-	rooms, _ := h.Redis.GetAccessibleRooms(r.Context(), user.ID)
+	rooms, _ := h.Store.GetAccessibleRooms(r.Context(), user.ID)
 	_ = h.Redis.GetUnreadCounts(r.Context(), user.ID, rooms)
 	var groups, directs []*model.Room
 	for _, rm := range rooms {
@@ -145,7 +149,7 @@ func (h *RoomsHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "room name is required", http.StatusBadRequest)
 		return
 	}
-	room, err := h.Redis.CreateRoom(r.Context(), name, user.ID)
+	room, err := h.Store.CreateRoom(r.Context(), name, user.ID)
 	if err != nil {
 		http.Error(w, "failed to create room", http.StatusInternalServerError)
 		return
@@ -179,12 +183,12 @@ func (h *RoomsHandler) roomForMember(w http.ResponseWriter, r *http.Request) (*m
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	room, err := h.Redis.GetRoom(r.Context(), roomID)
+	room, err := h.Store.GetRoom(r.Context(), roomID)
 	if err != nil || room == nil {
 		http.Error(w, "room not found", http.StatusNotFound)
 		return nil, nil
 	}
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return nil, nil
@@ -193,26 +197,25 @@ func (h *RoomsHandler) roomForMember(w http.ResponseWriter, r *http.Request) (*m
 }
 
 func (h *RoomsHandler) renderPanel(w http.ResponseWriter, r *http.Request, room *model.Room, user *model.User, webhookURL string) {
-	memberIDs, err := h.Redis.GetRoomAccessList(r.Context(), room.ID)
+	accessList, err := h.Store.GetRoomMembers(r.Context(), room.ID)
 	if err != nil {
 		http.Error(w, "failed to load members", http.StatusInternalServerError)
 		return
 	}
-	members, err := h.Redis.GetRoomMembersWithStatus(r.Context(), room.ID, memberIDs)
-	if err != nil {
-		http.Error(w, "failed to load member status", http.StatusInternalServerError)
-		return
-	}
-
-	candidates, _ := h.Redis.GetInviteCandidates(r.Context(), room.ID, user.ID)
-	webhooks, _ := h.Redis.GetRoomWebhooks(r.Context(), room.ID)
-
-	canInviteExternal := false
-	if len(h.JoinApprovers) > 0 {
-		if fullUser, err := h.Redis.GetUser(r.Context(), user.ID); err == nil && fullUser != nil {
-			canInviteExternal = h.canInviteExternal(fullUser.Email)
+	members := make([]model.RoomMemberStatus, len(accessList))
+	for i, m := range accessList {
+		muted, _ := h.Redis.IsMuted(r.Context(), m.User.ID)
+		members[i] = model.RoomMemberStatus{
+			User:            m.User,
+			IsActive:        h.Redis.IsRoomActive(r.Context(), m.User.ID, room.ID),
+			NotificationsOn: m.HasPush && !muted,
 		}
 	}
+
+	candidates, _ := h.Store.GetInviteCandidates(r.Context(), room.ID, user.ID)
+	webhooks, _ := h.Store.GetRoomWebhooks(r.Context(), room.ID)
+
+	canInviteExternal := h.canInviteExternal(user.Email)
 
 	// An invite token may be passed via query param after invite creation.
 	inviteToken := r.URL.Query().Get("invite_url")
@@ -234,7 +237,7 @@ func (h *RoomsHandler) HandleAddAccess(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -246,7 +249,7 @@ func (h *RoomsHandler) HandleAddAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	alreadyMember, err := h.Redis.IsRoomAccessible(r.Context(), roomID, inviteeID)
+	alreadyMember, err := h.Store.IsRoomAccessible(r.Context(), roomID, inviteeID)
 	if err != nil {
 		http.Error(w, "failed to check membership", http.StatusInternalServerError)
 		return
@@ -256,7 +259,7 @@ func (h *RoomsHandler) HandleAddAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	candidates, err := h.Redis.GetInviteCandidates(r.Context(), roomID, user.ID)
+	candidates, err := h.Store.GetInviteCandidates(r.Context(), roomID, user.ID)
 	if err != nil {
 		http.Error(w, "failed to check candidates", http.StatusInternalServerError)
 		return
@@ -273,12 +276,12 @@ func (h *RoomsHandler) HandleAddAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Redis.AddRoomAccess(r.Context(), roomID, inviteeID); err != nil {
+	if err := h.Store.AddRoomAccess(r.Context(), roomID, inviteeID); err != nil {
 		http.Error(w, "failed to add member", http.StatusInternalServerError)
 		return
 	}
 	_ = h.Redis.BroadcastMemberStatus(r.Context(), roomID, inviteeID, true)
-	if invitee, err := h.Redis.GetUser(r.Context(), inviteeID); err == nil && invitee != nil {
+	if invitee, err := h.Store.GetUser(r.Context(), inviteeID); err == nil && invitee != nil {
 		_ = saveAndBroadcastSystemMessage(r.Context(), h.Redis, h.Renderer, roomID, invitee, invitee.Name+" was added")
 	}
 	// Redirect back to the panel so HTMX refreshes it.
@@ -291,14 +294,13 @@ func (h *RoomsHandler) HandleCreateInvite(w http.ResponseWriter, r *http.Request
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
-	fullUser, err := h.Redis.GetUser(r.Context(), user.ID)
-	if err != nil || fullUser == nil || !h.canInviteExternal(fullUser.Email) {
+	if !h.canInviteExternal(user.Email) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -318,18 +320,18 @@ func (h *RoomsHandler) HandleLeave(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	room, err := h.Redis.GetRoom(r.Context(), roomID)
+	room, err := h.Store.GetRoom(r.Context(), roomID)
 	if err != nil || room == nil {
 		http.Error(w, "room not found", http.StatusNotFound)
 		return
 	}
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
-	count, err := h.Redis.GetRoomAccessCount(r.Context(), roomID)
+	count, err := h.Store.GetRoomAccessCount(r.Context(), roomID)
 	if err != nil {
 		http.Error(w, "failed to check members", http.StatusInternalServerError)
 		return
@@ -339,12 +341,15 @@ func (h *RoomsHandler) HandleLeave(w http.ResponseWriter, r *http.Request) {
 		// Last member — delete room. No SSE redirect needed: the leaving
 		// user navigates via the HTTP 303 response, and there are no other
 		// members to notify.
-		if err := h.Redis.DeleteRoom(r.Context(), roomID); err != nil {
+		if err := h.Store.DeleteRoom(r.Context(), roomID); err != nil {
 			http.Error(w, "failed to delete room", http.StatusInternalServerError)
 			return
 		}
+		if err := h.Redis.DeleteRoomData(r.Context(), roomID); err != nil {
+			log.Ctx(r.Context()).Warn().Err(err).Str("roomID", roomID).Msg("delete room: redis cleanup")
+		}
 	} else {
-		if err := h.Redis.RemoveRoomAccess(r.Context(), roomID, user.ID); err != nil {
+		if err := h.Store.RemoveRoomAccess(r.Context(), roomID, user.ID); err != nil {
 			http.Error(w, "failed to leave room", http.StatusInternalServerError)
 			return
 		}
@@ -359,7 +364,7 @@ func (h *RoomsHandler) HandleLeave(w http.ResponseWriter, r *http.Request) {
 // rooms with unread > 0. Used by the client to catch up after tab resume.
 func (h *RoomsHandler) HandleUnreadCounts(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserFromContext(r.Context())
-	rooms, err := h.Redis.GetAccessibleRooms(r.Context(), user.ID)
+	rooms, err := h.Store.GetAccessibleRooms(r.Context(), user.ID)
 	if err != nil {
 		http.Error(w, "failed to load rooms", http.StatusInternalServerError)
 		return
@@ -397,7 +402,7 @@ func (h *RoomsHandler) HandleJoin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := h.Redis.AddRoomAccess(r.Context(), roomID, user.ID); err != nil {
+	if err := h.Store.AddRoomAccess(r.Context(), roomID, user.ID); err != nil {
 		http.Error(w, "failed to join room", http.StatusInternalServerError)
 		return
 	}

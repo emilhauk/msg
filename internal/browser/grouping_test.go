@@ -40,7 +40,7 @@ func TestGrouping_ConsecutiveSameAuthor(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	now := time.Now()
 	msg1 := seedMessageAt(t, ts, alice, roomID, "first message", now)
@@ -77,7 +77,7 @@ func TestGrouping_TimeGapBreaksGroup(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	now := time.Now()
 	msg1 := seedMessageAt(t, ts, alice, roomID, "before gap", now)
@@ -106,8 +106,8 @@ func TestGrouping_DifferentAuthorBreaksGroup(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	now := time.Now()
@@ -138,7 +138,7 @@ func TestGrouping_SSEInsert(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	// Seed one message so there's something to group with.
 	seedMessageAt(t, ts, alice, roomID, "initial message", time.Now())
@@ -182,8 +182,8 @@ func TestGrouping_DeleteRegroups(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	now := time.Now()

@@ -22,11 +22,11 @@ const leaveRoomBase = "room-leave"
 func TestLeaveRoom_PanelButton_MultiMember_Confirm(t *testing.T) {
 	t.Parallel()
 
-	roomID := leaveRoomBase + "-panel-confirm"
+	roomID := testutil.UUID(leaveRoomBase + "-panel-confirm")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Leave Confirm"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID) // bob makes alice non-last member
 
 	b := newBrowser(t)
@@ -48,11 +48,11 @@ func TestLeaveRoom_PanelButton_MultiMember_Confirm(t *testing.T) {
 	waitURLChange(t, page, "/rooms/"+roomID, 5*time.Second)
 
 	// Alice should no longer have access; bob should still have access.
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), roomID, alice.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), roomID, alice.ID)
 	require.NoError(t, err)
 	assert.False(t, ok, "alice should no longer have access after leaving")
 
-	ok, err = ts.Redis.IsRoomAccessible(context.Background(), roomID, bob.ID)
+	ok, err = ts.Store.IsRoomAccessible(context.Background(), roomID, bob.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "bob should still have access")
 }
@@ -62,11 +62,11 @@ func TestLeaveRoom_PanelButton_MultiMember_Confirm(t *testing.T) {
 func TestLeaveRoom_PanelButton_MultiMember_Cancel(t *testing.T) {
 	t.Parallel()
 
-	roomID := leaveRoomBase + "-panel-cancel"
+	roomID := testutil.UUID(leaveRoomBase + "-panel-cancel")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Leave Cancel"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	b := newBrowser(t)
@@ -87,7 +87,7 @@ func TestLeaveRoom_PanelButton_MultiMember_Cancel(t *testing.T) {
 	assert.False(t, dialogOpen, "dialog should be closed after cancel")
 
 	// Alice should still have access and still be on the room page.
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), roomID, alice.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), roomID, alice.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "alice should still have access after cancelling")
 
@@ -101,11 +101,11 @@ func TestLeaveRoom_PanelButton_MultiMember_Cancel(t *testing.T) {
 func TestLeaveRoom_Command_Confirm(t *testing.T) {
 	t.Parallel()
 
-	roomID := leaveRoomBase + "-cmd-confirm"
+	roomID := testutil.UUID(leaveRoomBase + "-cmd-confirm")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Cmd Confirm"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	b := newBrowser(t)
@@ -130,7 +130,7 @@ func TestLeaveRoom_Command_Confirm(t *testing.T) {
 	page.MustElement("#leave-room-confirm").MustClick()
 	waitURLChange(t, page, "/rooms/"+roomID, 5*time.Second)
 
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), roomID, alice.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), roomID, alice.ID)
 	require.NoError(t, err)
 	assert.False(t, ok, "alice should not have access after /leave command + confirm")
 }
@@ -140,11 +140,11 @@ func TestLeaveRoom_Command_Confirm(t *testing.T) {
 func TestLeaveRoom_Command_Cancel(t *testing.T) {
 	t.Parallel()
 
-	roomID := leaveRoomBase + "-cmd-cancel"
+	roomID := testutil.UUID(leaveRoomBase + "-cmd-cancel")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Cmd Cancel"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	b := newBrowser(t)
@@ -168,7 +168,7 @@ func TestLeaveRoom_Command_Cancel(t *testing.T) {
 	dialogOpen := page.MustEval(`() => document.getElementById('leave-room-dialog').open`).Bool()
 	assert.False(t, dialogOpen, "dialog should be closed after cancel")
 
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), roomID, alice.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), roomID, alice.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "alice should still have access after cancelling /leave command")
 
@@ -182,10 +182,10 @@ func TestLeaveRoom_Command_Cancel(t *testing.T) {
 func TestLeaveRoom_LastMember_NoDialog(t *testing.T) {
 	t.Parallel()
 
-	roomID := leaveRoomBase + "-last-member"
+	roomID := testutil.UUID(leaveRoomBase + "-last-member")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Last Member"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, roomID)
@@ -204,7 +204,7 @@ func TestLeaveRoom_LastMember_NoDialog(t *testing.T) {
 	waitURLChange(t, page, "/rooms/"+roomID, 5*time.Second)
 
 	// Room should be gone from Redis.
-	room, err := ts.Redis.GetRoom(context.Background(), roomID)
+	room, err := ts.Store.GetRoom(context.Background(), roomID)
 	require.NoError(t, err)
 	assert.Nil(t, room, "room should be deleted from Redis when last member leaves")
 }
@@ -214,13 +214,13 @@ func TestLeaveRoom_LastMember_NoDialog(t *testing.T) {
 func TestLeaveRoom_MessageIsolation(t *testing.T) {
 	t.Parallel()
 
-	roomA := leaveRoomBase + "-isolation-a"
-	roomB := leaveRoomBase + "-isolation-b"
+	roomA := testutil.UUID(leaveRoomBase + "-isolation-a")
+	roomB := testutil.UUID(leaveRoomBase + "-isolation-b")
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Room A"})
 	ts.SeedRoom(t, model.Room{ID: roomB, Name: "Room B"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, roomA, alice.ID)
 	ts.GrantAccess(t, roomB, alice.ID)
 

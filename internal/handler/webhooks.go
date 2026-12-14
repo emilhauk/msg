@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emilhauk/msg/internal/model"
-	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 const (
@@ -23,7 +23,7 @@ const (
 )
 
 func (h *MessagesHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
-	roomID, author, err := h.Redis.GetWebhookTarget(r.Context(), r.PathValue("token"))
+	roomID, author, err := h.Store.GetWebhookTarget(r.Context(), r.PathValue("token"))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -95,9 +95,9 @@ func (h *RoomsHandler) HandleCreateWebhook(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	token, err := h.Redis.CreateWebhook(r.Context(), room.ID, name, user.ID)
-	if errors.Is(err, redisclient.ErrTooManyWebhooks) {
-		http.Error(w, fmt.Sprintf("a room can have at most %d webhooks", redisclient.MaxWebhooksPerRoom), http.StatusConflict)
+	token, err := h.Store.CreateWebhook(r.Context(), room.ID, name, user.ID)
+	if errors.Is(err, store.ErrTooManyWebhooks) {
+		http.Error(w, fmt.Sprintf("a room can have at most %d webhooks", store.MaxWebhooksPerRoom), http.StatusConflict)
 		return
 	}
 	if err != nil {
@@ -114,7 +114,7 @@ func (h *RoomsHandler) HandleDeleteWebhook(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	found, err := h.Redis.DeleteWebhook(r.Context(), room.ID, r.PathValue("webhookID"))
+	found, err := h.Store.DeleteWebhook(r.Context(), room.ID, r.PathValue("webhookID"))
 	if err != nil {
 		http.Error(w, "failed to delete webhook", http.StatusInternalServerError)
 		return

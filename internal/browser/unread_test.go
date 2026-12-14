@@ -3,14 +3,12 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/emilhauk/msg/internal/model"
 	"github.com/emilhauk/msg/internal/testutil"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestUnreadCount_HiddenTab verifies that receiving a message from another user
@@ -21,11 +19,11 @@ func TestUnreadCount_HiddenTab(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const unreadRoom = "room-unread-hidden"
+	var unreadRoom = testutil.UUID("room-unread-hidden")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: unreadRoom, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, unreadRoom, bob.ID)
 
 	b := newBrowser(t)
@@ -69,10 +67,10 @@ func TestUnreadCount_OwnMessageIgnored(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const unreadRoom = "room-unread-own"
+	var unreadRoom = testutil.UUID("room-unread-own")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: unreadRoom, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, unreadRoom)

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -13,6 +14,7 @@ import (
 // and the login page shows no password form.
 type PasswordHandler struct {
 	Redis            *redisclient.Client
+	Store            *store.Store
 	SessionSecret    []byte
 	BaseURL          string
 	OpenRegistration bool
@@ -59,7 +61,7 @@ func (h *PasswordHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Look up the user by email. Use a constant-time path regardless of whether
 	// the user exists to reduce timing-based user enumeration.
-	user, err := h.Redis.GetUserByEmail(r.Context(), email)
+	user, err := h.Store.GetUserByEmail(r.Context(), email)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -70,7 +72,7 @@ func (h *PasswordHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// bcrypt work factor is always paid and timing is consistent.
 	var storedHash string
 	if user != nil {
-		storedHash, err = h.Redis.GetUserPassword(r.Context(), user.ID)
+		storedHash, err = h.Store.GetUserPassword(r.Context(), user.ID)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
@@ -110,10 +112,11 @@ func (h *PasswordHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	if err := h.Redis.SetSession(r.Context(), token, *user); err != nil {
+	if err := h.Redis.SetSession(r.Context(), token, user.ID); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	_ = h.Store.MarkPasswordAsserted(r.Context(), user.ID)
 	SetCookie(w, signed, h.secure())
-	http.Redirect(w, r, "/rooms/bemro", http.StatusFound)
+	http.Redirect(w, r, "/", http.StatusFound)
 }

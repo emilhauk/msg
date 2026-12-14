@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -21,10 +20,10 @@ func TestInputMode_PhysicalKeyboard_EnterSends(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-input-phys-send"
+	var room = testutil.UUID("room-input-phys-send")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Input Mode Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -60,10 +59,10 @@ func TestInputMode_VirtualKeyboard_EnterNewline(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-input-virt-newline"
+	var room = testutil.UUID("room-input-virt-newline")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Input Mode Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -100,10 +99,10 @@ func TestInputMode_VirtualKeyboard_EditEnterNewline(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-input-virt-edit"
+	var room = testutil.UUID("room-input-virt-edit")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Input Mode Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, room, "original text")
 
@@ -137,10 +136,10 @@ func TestInputMode_PhysicalKeyboard_EditEnterSubmits(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-input-phys-edit"
+	var room = testutil.UUID("room-input-phys-edit")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Input Mode Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, room, "original text")
 

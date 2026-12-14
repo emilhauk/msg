@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const lightboxRoom = "room-lightbox"
+var lightboxRoom = testutil.UUID("room-lightbox")
 
 // seedMessageWithImages inserts a message with image attachments directly into
 // Redis. URLs should be reachable from the browser; use imgURL() for that.
@@ -69,7 +69,7 @@ func TestLightbox_OpenClose(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: lightboxRoom, Name: "Lightbox Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessageWithImages(t, ts, alice, lightboxRoom, imgURL(ts, 1))
 
@@ -91,7 +91,7 @@ func TestLightbox_CloseEscape(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: lightboxRoom, Name: "Lightbox Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessageWithImages(t, ts, alice, lightboxRoom, imgURL(ts, 1))
 
@@ -113,7 +113,7 @@ func TestLightbox_CloseBackdrop(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: lightboxRoom, Name: "Lightbox Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessageWithImages(t, ts, alice, lightboxRoom, imgURL(ts, 1))
 
@@ -137,7 +137,7 @@ func TestLightbox_SingleImage_NoNav(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: lightboxRoom, Name: "Lightbox Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessageWithImages(t, ts, alice, lightboxRoom, imgURL(ts, 1))
 
@@ -160,10 +160,10 @@ func TestLightbox_Navigation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const navRoom = "room-lightbox-nav"
+	var navRoom = testutil.UUID("room-lightbox-nav")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: navRoom, Name: "Lightbox Nav Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	url1, url2, url3 := imgURL(ts, 1), imgURL(ts, 2), imgURL(ts, 3)
 	seedMessageWithImages(t, ts, alice, navRoom, url1, url2, url3)
@@ -207,10 +207,10 @@ func TestLightbox_KeyboardNavigation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const kbRoom = "room-lightbox-kb"
+	var kbRoom = testutil.UUID("room-lightbox-kb")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: kbRoom, Name: "Lightbox KB Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	url1, url2, url3 := imgURL(ts, 1), imgURL(ts, 2), imgURL(ts, 3)
 	seedMessageWithImages(t, ts, alice, kbRoom, url1, url2, url3)

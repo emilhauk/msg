@@ -27,10 +27,10 @@ const profileRoomBase = "room-profile"
 func TestSettings_OpenClose(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-settings-oc"
+	room := testutil.UUID(profileRoomBase + "-settings-oc")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Settings OC"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -53,10 +53,10 @@ func TestSettings_OpenClose(t *testing.T) {
 func TestSettings_ThemeSwitcher(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-theme"
+	room := testutil.UUID(profileRoomBase + "-theme")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Theme"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -95,10 +95,10 @@ func TestSettings_ThemeSwitcher(t *testing.T) {
 func TestProfile_OpenAndLoadsContent(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-open"
+	room := testutil.UUID(profileRoomBase + "-open")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Profile Open"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -119,10 +119,10 @@ func TestProfile_OpenAndLoadsContent(t *testing.T) {
 func TestProfile_EditName(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-editname"
+	room := testutil.UUID(profileRoomBase + "-editname")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Edit Name"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -151,7 +151,7 @@ func TestProfile_EditName(t *testing.T) {
 	assert.Equal(t, "Alice Renamed", popoverName)
 
 	// Verify backend state.
-	u, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	u, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Alice Renamed", u.Name)
 }
@@ -162,10 +162,10 @@ func TestProfile_EditName(t *testing.T) {
 func TestProfile_DirtyDialogReloadsPage(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-dirty-reload"
+	room := testutil.UUID(profileRoomBase + "-dirty-reload")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Dirty Reload"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -197,10 +197,10 @@ func TestProfile_DirtyDialogReloadsPage(t *testing.T) {
 func TestProfile_CleanDialogNoReload(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-clean-noreload"
+	room := testutil.UUID(profileRoomBase + "-clean-noreload")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Clean NoReload"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -225,11 +225,11 @@ func TestProfile_CleanDialogNoReload(t *testing.T) {
 func TestProfile_EditNameDuplicate(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-dupname"
+	room := testutil.UUID(profileRoomBase + "-dupname")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Dup Name"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -249,7 +249,7 @@ func TestProfile_EditNameDuplicate(t *testing.T) {
 	assert.Contains(t, errEl.MustText(), "already taken")
 
 	// Backend should NOT have changed.
-	u, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	u, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Alice", u.Name)
 }
@@ -259,12 +259,12 @@ func TestProfile_EditNameDuplicate(t *testing.T) {
 func TestProfile_DeleteAccount(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-delete"
+	room := testutil.UUID(profileRoomBase + "-delete")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Delete"})
 
-	victim := model.User{ID: "user-victim", Name: "Victim", Email: "victim@example.com"}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), victim))
+	victim := model.User{ID: testutil.UUID("user-victim"), Name: "Victim", Email: "victim@example.com"}
+	ts.SeedUser(t, victim)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, victim, room)
@@ -296,7 +296,7 @@ func TestProfile_DeleteAccount(t *testing.T) {
 	waitURLChange(t, page, "/rooms/", 10*time.Second)
 
 	// User should be gone from Redis.
-	u, err := ts.Redis.GetUser(context.Background(), victim.ID)
+	u, err := ts.Store.GetUser(context.Background(), victim.ID)
 	require.NoError(t, err)
 	assert.Nil(t, u, "user should be deleted from Redis")
 }
@@ -306,10 +306,10 @@ func TestProfile_DeleteAccount(t *testing.T) {
 func TestProfile_DeleteGuardPartialInput(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-delguard"
+	room := testutil.UUID(profileRoomBase + "-delguard")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "DelGuard"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -337,15 +337,15 @@ func TestProfile_DeleteGuardPartialInput(t *testing.T) {
 func TestProfile_DisconnectProvider(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-disconnect"
+	room := testutil.UUID(profileRoomBase + "-disconnect")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Disconnect"})
 
-	user := model.User{ID: "user-multi", Name: "Multi", Email: "multi@example.com"}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), user))
+	user := model.User{ID: testutil.UUID("user-multi"), Name: "Multi", Email: "multi@example.com"}
+	ts.SeedUser(t, user)
 	// Link two identities so disconnect is allowed.
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), user.ID, "github", "gh-123", "GitHub User", "https://github.com/avatar.png"))
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), user.ID, "google", "g-456", "Google User", "https://google.com/avatar.png"))
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), user.ID, "github", "gh-123", "GitHub User", "https://github.com/avatar.png"))
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), user.ID, "google", "g-456", "Google User", "https://google.com/avatar.png"))
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, user, room)
@@ -363,10 +363,10 @@ func TestProfile_DisconnectProvider(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// After re-render, GitHub should no longer have a disconnect button (it shows Connect).
-	identities, err := ts.Redis.GetUserIdentities(context.Background(), user.ID)
+	identities, err := ts.Store.GetAccounts(context.Background(), user.ID)
 	require.NoError(t, err)
-	assert.Equal(t, 1, len(identities), "should have 1 identity left")
-	assert.Equal(t, "google:g-456", identities[0])
+	require.Equal(t, 1, len(identities), "should have 1 identity left")
+	assert.Equal(t, "google", identities[0].Provider)
 }
 
 // TestProfile_DisconnectLastProviderBlocked verifies that the user cannot
@@ -374,13 +374,13 @@ func TestProfile_DisconnectProvider(t *testing.T) {
 func TestProfile_DisconnectLastProviderBlocked(t *testing.T) {
 	t.Parallel()
 
-	room := profileRoomBase + "-lastprov"
+	room := testutil.UUID(profileRoomBase + "-lastprov")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "LastProv"})
 
-	user := model.User{ID: "user-single", Name: "Single", Email: "single@example.com"}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), user))
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), user.ID, "github", "gh-only", "GH Only", ""))
+	user := model.User{ID: testutil.UUID("user-single"), Name: "Single", Email: "single@example.com"}
+	ts.SeedUser(t, user)
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), user.ID, "github", "gh-only", "GH Only", ""))
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, user, room)
@@ -398,7 +398,7 @@ func TestProfile_DisconnectLastProviderBlocked(t *testing.T) {
 	assert.Contains(t, onlyText, "Only sign-in method")
 
 	// Identity should still be linked.
-	identities, err := ts.Redis.GetUserIdentities(context.Background(), user.ID)
+	identities, err := ts.Store.GetAccounts(context.Background(), user.ID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, len(identities))
 }
@@ -414,11 +414,11 @@ func TestProfile_CannotDeleteOtherUser(t *testing.T) {
 	t.Parallel()
 
 	ts := testutil.NewTestServer(t)
-	room := profileRoomBase + "-authz-del"
+	room := testutil.UUID(profileRoomBase + "-authz-del")
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Authz Del"})
 
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, room, alice.ID)
 	ts.GrantAccess(t, room, bob.ID)
 
@@ -437,12 +437,12 @@ func TestProfile_CannotDeleteOtherUser(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// Alice should be gone.
-	u, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	u, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Nil(t, u, "alice should be deleted")
 
 	// Bob should still exist.
-	u, err = ts.Redis.GetUser(context.Background(), bob.ID)
+	u, err = ts.Store.GetUser(context.Background(), bob.ID)
 	require.NoError(t, err)
 	assert.NotNil(t, u, "bob should still exist")
 	assert.Equal(t, "Bob", u.Name)
@@ -454,11 +454,11 @@ func TestProfile_CannotRenameOtherUser(t *testing.T) {
 	t.Parallel()
 
 	ts := testutil.NewTestServer(t)
-	room := profileRoomBase + "-authz-rename"
+	room := testutil.UUID(profileRoomBase + "-authz-rename")
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Authz Rename"})
 
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, room, alice.ID)
 
 	// Alice sends PATCH — it can only change her own name.
@@ -476,12 +476,12 @@ func TestProfile_CannotRenameOtherUser(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// Alice's name should be changed.
-	u, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	u, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Hacked", u.Name)
 
 	// Bob's name must not be affected.
-	u, err = ts.Redis.GetUser(context.Background(), bob.ID)
+	u, err = ts.Store.GetUser(context.Background(), bob.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "Bob", u.Name)
 }
@@ -492,16 +492,16 @@ func TestProfile_CannotDisconnectOtherUserProvider(t *testing.T) {
 	t.Parallel()
 
 	ts := testutil.NewTestServer(t)
-	room := profileRoomBase + "-authz-disc"
+	room := testutil.UUID(profileRoomBase + "-authz-disc")
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Authz Disc"})
 
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	// Alice has github + google.
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), alice.ID, "github", "a-gh", "Alice GH", ""))
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), alice.ID, "google", "a-g", "Alice G", ""))
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), alice.ID, "github", "a-gh", "Alice GH", ""))
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), alice.ID, "google", "a-g", "Alice G", ""))
 	// Bob has github.
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(), bob.ID, "github", "b-gh", "Bob GH", ""))
+	require.NoError(t, ts.Store.LinkAccount(context.Background(), bob.ID, "github", "b-gh", "Bob GH", ""))
 
 	ts.GrantAccess(t, room, alice.ID)
 
@@ -516,14 +516,16 @@ func TestProfile_CannotDisconnectOtherUserProvider(t *testing.T) {
 	resp.Body.Close()
 
 	// Alice should have only google left.
-	aliceIdents, err := ts.Redis.GetUserIdentities(context.Background(), alice.ID)
+	aliceIdents, err := ts.Store.GetAccounts(context.Background(), alice.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"google:a-g"}, aliceIdents)
+	require.Len(t, aliceIdents, 1)
+	assert.Equal(t, "google", aliceIdents[0].Provider)
 
 	// Bob's github should be untouched.
-	bobIdents, err := ts.Redis.GetUserIdentities(context.Background(), bob.ID)
+	bobIdents, err := ts.Store.GetAccounts(context.Background(), bob.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"github:b-gh"}, bobIdents)
+	require.Len(t, bobIdents, 1)
+	assert.Equal(t, "github", bobIdents[0].Provider)
 }
 
 // TestProfile_UnauthenticatedReturns302 verifies that profile endpoints

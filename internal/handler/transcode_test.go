@@ -41,7 +41,7 @@ func newTranscodeHandler(t *testing.T) (*handler.TranscodeHandler, *[]byte) {
 	handler.FFmpegPath = script
 	t.Cleanup(func() { handler.FFmpegPath = prev })
 
-	return &handler.TranscodeHandler{Redis: ts.Redis, S3: s3c}, &stored
+	return &handler.TranscodeHandler{Redis: ts.Redis, Store: ts.Store, S3: s3c}, &stored
 }
 
 func doTranscode(h *handler.TranscodeHandler, contentType string, body io.Reader, contentLength int64) *httptest.ResponseRecorder {

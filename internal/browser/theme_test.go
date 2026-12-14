@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const themeRoom = "room-theme"
+var themeRoom = testutil.UUID("room-theme")
 
 // clickThemeOption opens the settings dialog and clicks the theme switcher
 // button for the given value ("auto", "light", or "dark").

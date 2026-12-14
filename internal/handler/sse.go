@@ -7,11 +7,13 @@ import (
 
 	"github.com/emilhauk/msg/internal/middleware"
 	redisclient "github.com/emilhauk/msg/internal/redis"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 // SSEHandler handles the SSE endpoint for a room.
 type SSEHandler struct {
 	Redis   *redisclient.Client
+	Store   *store.Store
 	Version string
 }
 
@@ -32,7 +34,7 @@ func (h *SSEHandler) HandleSSE(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	accessible, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	accessible, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !accessible {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/emilhauk/msg/internal/testutil"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestDraft_PersistsOnReload(t *testing.T) {
@@ -19,10 +17,10 @@ func TestDraft_PersistsOnReload(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-persist"
+	var room = testutil.UUID("room-draft-persist")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -49,10 +47,10 @@ func TestDraft_ClearedOnSend(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-send"
+	var room = testutil.UUID("room-draft-send")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Send Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -83,12 +81,12 @@ func TestDraft_PerRoom(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const roomA = "room-draft-a"
-	const roomB = "room-draft-b"
+	var roomA = testutil.UUID("room-draft-a")
+	var roomB = testutil.UUID("room-draft-b")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Draft Room A"})
 	ts.SeedRoom(t, model.Room{ID: roomB, Name: "Draft Room B"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, roomB, alice.ID)
 
 	b := newBrowser(t)
@@ -123,10 +121,10 @@ func TestDraft_AttachmentsPersistOnReload(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-attach"
+	var room = testutil.UUID("room-draft-attach")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Attach Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -156,10 +154,10 @@ func TestDraft_AttachmentsClearedOnSend(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-attach-send"
+	var room = testutil.UUID("room-draft-attach-send")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Attach Send Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -199,12 +197,12 @@ func TestDraft_AttachmentsPerRoom(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const roomA = "room-draft-attach-a"
-	const roomB = "room-draft-attach-b"
+	var roomA = testutil.UUID("room-draft-attach-a")
+	var roomB = testutil.UUID("room-draft-attach-b")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Attach Room A"})
 	ts.SeedRoom(t, model.Room{ID: roomB, Name: "Attach Room B"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, roomB, alice.ID)
 
 	b := newBrowser(t)
@@ -240,10 +238,10 @@ func TestDraft_AttachmentRemoveUpdatesStorage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-attach-rm"
+	var room = testutil.UUID("room-draft-attach-rm")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Remove Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)
@@ -281,10 +279,10 @@ func TestDraft_EmptyRemovesKey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-draft-empty"
+	var room = testutil.UUID("room-draft-empty")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Draft Empty Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, room)

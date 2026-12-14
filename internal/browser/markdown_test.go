@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -19,10 +18,10 @@ func TestMarkdown_StrikethroughRendersLineThrough(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-strike"
+	var room = testutil.UUID("room-md-strike")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Strikethrough Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "~struck text~")
 
@@ -43,10 +42,10 @@ func TestMarkdown_DoubleStrikethroughRendersLineThrough(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-dstrike"
+	var room = testutil.UUID("room-md-dstrike")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Double Strike Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "~~double struck~~")
 
@@ -68,10 +67,10 @@ func TestMarkdown_BlockquoteMultiLine(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-bq"
+	var room = testutil.UUID("room-md-bq")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Blockquote Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "> line one\n> line two")
 
@@ -98,10 +97,10 @@ func TestMarkdown_ItalicRendersEm(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-italic"
+	var room = testutil.UUID("room-md-italic")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Italic Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "this is *italic* text")
 
@@ -122,10 +121,10 @@ func TestMarkdown_BoldRendersStrong(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-bold"
+	var room = testutil.UUID("room-md-bold")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Bold Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "this is **bold** text")
 
@@ -146,10 +145,10 @@ func TestMarkdown_InlineCodeRendersMonospace(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-code"
+	var room = testutil.UUID("room-md-code")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Inline Code Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "run `go test` now")
 
@@ -170,10 +169,10 @@ func TestMarkdown_UnorderedListRendersUL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-ul"
+	var room = testutil.UUID("room-md-ul")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "UL Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "- first\n- second\n- third")
 
@@ -195,10 +194,10 @@ func TestMarkdown_OrderedListRendersOL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-ol"
+	var room = testutil.UUID("room-md-ol")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "OL Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "1. alpha\n2. bravo\n3. charlie")
 
@@ -221,10 +220,10 @@ func TestMarkdown_FencedCodeBlockRendersPreWithHighlight(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const room = "room-md-fence"
+	var room = testutil.UUID("room-md-fence")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: room, Name: "Code Block Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, room, "```go\nfmt.Println(\"hello\")\n```")
 

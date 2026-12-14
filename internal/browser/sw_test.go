@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const swRoom = "room-sw"
+var swRoom = testutil.UUID("room-sw")
 
 // TestSW_Registration verifies that the service worker is registered and
 // controls the page after navigating to a room.
@@ -155,8 +155,8 @@ func TestSW_PostMessageNavigate(t *testing.T) {
 	}
 
 	ts := testutil.NewTestServer(t)
-	roomA := "room-sw-nav-a"
-	roomB := "room-sw-nav-b"
+	roomA := testutil.UUID("room-sw-nav-a")
+	roomB := testutil.UUID("room-sw-nav-b")
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Room A"})
 	ts.SeedRoom(t, model.Room{ID: roomB, Name: "Room B"})
 
@@ -207,7 +207,7 @@ func TestSW_PostMessageNavigate_SameRoom(t *testing.T) {
 	}
 
 	ts := testutil.NewTestServer(t)
-	roomA := "room-sw-nav-same"
+	roomA := testutil.UUID("room-sw-nav-same")
 	ts.SeedRoom(t, model.Room{ID: roomA, Name: "Room Same"})
 
 	b := newBrowser(t)

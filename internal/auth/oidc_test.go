@@ -20,6 +20,7 @@ import (
 
 	"github.com/emilhauk/msg/internal/auth"
 	"github.com/emilhauk/msg/internal/middleware"
+	"github.com/emilhauk/msg/internal/model"
 	"github.com/emilhauk/msg/internal/testutil"
 )
 
@@ -102,7 +103,7 @@ func newBotServer(t *testing.T, idp *fakeIdP) (*testutil.TestServer, *httptest.S
 		u := middleware.UserFromContext(r.Context())
 		fmt.Fprintf(w, "%s %s", u.ID, u.Name)
 	})
-	srv := httptest.NewServer(middleware.RequireAuth(ts.Redis, ts.Secret, false, bots)(whoami))
+	srv := httptest.NewServer(middleware.RequireAuth(ts.Redis, ts.Store, ts.Secret, false, bots)(whoami))
 	t.Cleanup(srv.Close)
 	return ts, srv
 }
@@ -134,7 +135,7 @@ func TestBotBearer_ValidTokenCreatesOneBotUser(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, first, second, "the same bot user is reused")
 
-	user, err := ts.Redis.GetUserByIdentity(context.Background(), "bot", "renovate-agent")
+	user, err := ts.Store.GetUserByAccount(context.Background(), "bot", "renovate-agent")
 	require.NoError(t, err)
 	require.NotNil(t, user)
 	assert.Empty(t, user.Email)
@@ -197,6 +198,7 @@ func newAuthentikServer(t *testing.T, idp *fakeIdP) (*testutil.TestServer, *http
 	ts := testutil.NewTestServer(t)
 	h := &auth.Handler{
 		Redis:                 ts.Redis,
+		Store:                 ts.Store,
 		SessionSecret:         ts.Secret,
 		BaseURL:               "http://msg.test",
 		AuthentikClientID:     "msg",
@@ -241,30 +243,122 @@ func authentikCallback(t *testing.T, srv *httptest.Server, code string) *http.Re
 	return resp
 }
 
-func TestAuthentikLogin_SkipsAllowListAndStoresNoEmail(t *testing.T) {
+func sessionCookie(resp *http.Response) *http.Cookie {
+	for _, c := range resp.Cookies() {
+		if c.Name == "session" {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestAuthentikLogin_SkipsAllowListAndStoresVerifiedEmail(t *testing.T) {
 	idp := newFakeIdP(t)
 	idp.userinfo = map[string]any{
-		"sub": "sub-1", "preferred_username": "ada", "email": "approver@example.com", "email_verified": true,
+		"sub": "sub-1", "preferred_username": "ada", "email": "Ada@Example.com", "email_verified": true,
 	}
 	ts, srv := newAuthentikServer(t, idp)
 
 	resp := authentikCallback(t, srv, "good-code")
 
 	require.Equal(t, http.StatusFound, resp.StatusCode)
-	assert.Equal(t, "/rooms/bemro", resp.Header.Get("Location"))
-	var session *http.Cookie
-	for _, c := range resp.Cookies() {
-		if c.Name == "session" {
-			session = c
-		}
-	}
-	require.NotNil(t, session, "expected a session cookie")
+	assert.Equal(t, "/", resp.Header.Get("Location"))
+	require.NotNil(t, sessionCookie(resp), "expected a session cookie")
 
-	user, err := ts.Redis.GetUserByIdentity(context.Background(), "authentik", "sub-1")
+	user, err := ts.Store.GetUserByAccount(context.Background(), "authentik", "sub-1")
 	require.NoError(t, err)
 	require.NotNil(t, user)
 	assert.Equal(t, "ada", user.Name)
-	assert.Empty(t, user.Email)
+	assert.Equal(t, "ada@example.com", user.Email)
+}
+
+func TestAuthentikLogin_UnverifiedEmailIsRefused(t *testing.T) {
+	for name, userinfo := range map[string]map[string]any{
+		"claim false":   {"sub": "sub-1", "preferred_username": "ada", "email": "victim@example.com", "email_verified": false},
+		"claim missing": {"sub": "sub-1", "preferred_username": "ada", "email": "victim@example.com"},
+		"no email":      {"sub": "sub-1", "preferred_username": "ada", "email_verified": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			idp := newFakeIdP(t)
+			idp.userinfo = userinfo
+			ts, srv := newAuthentikServer(t, idp)
+			victim, err := ts.Store.CreateUser(context.Background(), model.User{Name: "Victim", Email: "victim@example.com"})
+			require.NoError(t, err)
+
+			resp := authentikCallback(t, srv, "good-code")
+
+			assert.Equal(t, "/login?error=fetch_user", resp.Header.Get("Location"))
+			assert.Nil(t, sessionCookie(resp))
+			accounts, err := ts.Store.GetAccounts(context.Background(), victim.ID)
+			require.NoError(t, err)
+			assert.Empty(t, accounts, "an unverified address must not attach to the user who holds it")
+		})
+	}
+}
+
+func TestAuthentikLogin_VerifiedEmailJoinsTheUserWhoHoldsIt(t *testing.T) {
+	idp := newFakeIdP(t)
+	idp.userinfo = map[string]any{
+		"sub": "sub-1", "preferred_username": "ada", "email": "ada@example.com", "email_verified": true,
+	}
+	ts, srv := newAuthentikServer(t, idp)
+	ctx := context.Background()
+	existing, err := ts.Store.CreateUserWithAccount(ctx, model.User{Name: "Ada L", Email: "ada@example.com"}, "github", "42", "ada-gh", "")
+	require.NoError(t, err)
+
+	resp := authentikCallback(t, srv, "good-code")
+	require.NotNil(t, sessionCookie(resp))
+
+	user, err := ts.Store.GetUserByAccount(ctx, "authentik", "sub-1")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	assert.Equal(t, existing.ID, user.ID)
+	assert.Equal(t, "Ada L", user.Name, "the profile name is not replaced by the provider's")
+
+	resp = authentikCallback(t, srv, "good-code")
+	require.NotNil(t, sessionCookie(resp), "a second login finds the linked account")
+	accounts, err := ts.Store.GetAccounts(ctx, existing.ID)
+	require.NoError(t, err)
+	assert.Len(t, accounts, 2)
+}
+
+func TestAuthentikLogin_SecondAccountAtTheSameProviderIsRefused(t *testing.T) {
+	idp := newFakeIdP(t)
+	idp.userinfo = map[string]any{
+		"sub": "sub-new", "preferred_username": "ada", "email": "ada@example.com", "email_verified": true,
+	}
+	ts, srv := newAuthentikServer(t, idp)
+	ctx := context.Background()
+	existing, err := ts.Store.CreateUserWithAccount(ctx, model.User{Name: "ada", Email: "ada@example.com"}, "authentik", "sub-old", "ada", "")
+	require.NoError(t, err)
+
+	resp := authentikCallback(t, srv, "good-code")
+
+	assert.Equal(t, "/login?error=account_conflict", resp.Header.Get("Location"))
+	assert.Nil(t, sessionCookie(resp))
+	accounts, _ := ts.Store.GetAccounts(ctx, existing.ID)
+	assert.Len(t, accounts, 1)
+}
+
+func TestAuthentikLogin_FillsEmailOfAnAccountThatHasNone(t *testing.T) {
+	idp := newFakeIdP(t)
+	idp.userinfo = map[string]any{
+		"sub": "sub-1", "preferred_username": "ada", "email": "ada@example.com", "email_verified": true,
+	}
+	ts, srv := newAuthentikServer(t, idp)
+	ctx := context.Background()
+	legacy, err := ts.Store.CreateUserWithAccount(ctx, model.User{Name: "ada"}, "authentik", "sub-1", "ada", "")
+	require.NoError(t, err)
+
+	authentikCallback(t, srv, "good-code")
+	got, err := ts.Store.GetUser(ctx, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ada@example.com", got.Email)
+
+	idp.userinfo["email"] = "changed@example.com"
+	authentikCallback(t, srv, "good-code")
+	got, _ = ts.Store.GetUser(ctx, legacy.ID)
+	assert.Equal(t, "ada@example.com", got.Email, "a changed address at the provider does not replace the stored one")
 }
 
 func TestAuthentikLogin_BadCodeIsRejected(t *testing.T) {

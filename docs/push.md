@@ -38,9 +38,9 @@ iPhone                          Your Server
   │── POST /push/subscribe ─────────▶│
   │   (sends the subscription JSON)  │
   │                                  │
-  │                         stores in Redis:
-  │                         users:{uuid}:push_subscriptions
-  │                         endpoint → subscriptionJSON
+  │                         stores in MariaDB:
+  │                         push_subscriptions
+  │                         (user_id, endpoint) → subscription JSON
 ```
 
 ---
@@ -53,7 +53,7 @@ Your Server                      APNs                         iPhone
      │  Someone posts a message    │                              │
      │                             │                              │
      │  Fetch subscriptions        │                              │
-     │  from Redis                 │                              │
+     │  from MariaDB               │                              │
      │                             │                              │
      │  For each subscription:     │                              │
      │  1. Encrypt payload         │                              │
@@ -110,9 +110,9 @@ APNs returns a JSON error body on rejection. Common reasons:
 | Reason | Meaning | Fix |
 |---|---|---|
 | `BadJWTToken` | VAPID JWT invalid — most likely a malformed `sub` claim | See known bug below |
-| `BadDeviceToken` | Device token no longer valid | Remove subscription from Redis (treat as 410 Gone) |
+| `BadDeviceToken` | Device token no longer valid | Remove subscription from MariaDB (treat as 410 Gone) |
 | `InvalidHeaders` | Missing or malformed headers | Library bug or misconfigured options |
-| `ExpiredSubscription` | Subscription has expired | Remove subscription from Redis |
+| `ExpiredSubscription` | Subscription has expired | Remove subscription from MariaDB |
 
 ### Known bug: `mailto:` double-prefix (`BadJWTToken`)
 
@@ -155,5 +155,5 @@ docker compose logs -f app
 | `internal/webpush/sender.go` | `Send` / `SendToMany` — encrypts and POSTs to push endpoint |
 | `internal/handler/notifications.go` | Subscribe / unsubscribe / mute routes |
 | `internal/handler/messages.go` | `sendPushNotifications()` — called async after message save |
-| `internal/redis/client.go` | `SavePushSubscription`, `GetPushSubscriptions`, `DeletePushSubscription` |
+| `internal/store/push.go` | `SavePushSubscription`, `GetPushSubscriptions`, `DeletePushSubscription` |
 | `web/static/sw.js` | Service Worker — handles `push` event, shows notification |

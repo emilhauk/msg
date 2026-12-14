@@ -6,7 +6,8 @@ A minimal public chat-room application. Real-time messages delivered via Server-
 
 - **Go** — HTTP server, business logic
 - **HTMX** — reactive UI without a JS framework
-- **Redis** — sole data store (messages, sessions, pub/sub)
+- **MariaDB** — users, credentials, rooms, webhooks
+- **Redis** — messages, sessions, pub/sub
 - **SSE** — real-time message fan-out
 
 ## Running locally
@@ -14,20 +15,22 @@ A minimal public chat-room application. Real-time messages delivered via Server-
 ### Prerequisites
 
 - Go 1.25+
-- Docker (for Redis)
+- Docker (for Redis and MariaDB)
 - OAuth credentials for at least one provider (GitHub, Google, or Discord)
 
-### 1. Start Redis
+### 1. Start Redis and MariaDB
 
 ```sh
-docker run -d -p 6379:6379 redis:alpine
+docker compose up -d redis mariadb
 ```
 
-Or use the included Compose file, which also spins up RedisInsight:
+Then apply the database migrations with [dbmate](https://github.com/amacneil/dbmate):
 
 ```sh
-docker compose up redis -d
+make db-up
 ```
+
+msg does not migrate the database by itself. It refuses to start when the database lacks a migration it was built with, so run `make db-up` (or `dbmate up` against your own database) before starting a new version.
 
 ### 2. Configure environment
 
@@ -40,6 +43,7 @@ Fill in `.env`:
 | Variable | Description |
 |---|---|
 | `REDIS_URL` | Redis connection URL, e.g. `redis://localhost:6379` |
+| `DATABASE_URL` | MariaDB connection URL in the form dbmate uses, e.g. `mysql://msg:msg@localhost:3306/msg` |
 | `SESSION_SECRET` | Random 32-byte hex string — `openssl rand -hex 32` |
 | `BASE_URL` | Public-facing base URL, e.g. `http://localhost:8080` |
 | `PORT` | HTTP port (default `8080`) |
@@ -66,7 +70,13 @@ http://localhost:8080/auth/discord/callback
 http://localhost:8080/auth/authentik/callback
 ```
 
-An authentik login is not checked against `ALLOW_LIST`. Restrict who may use the authentik application with a group binding in authentik instead. msg stores no email for an authentik login.
+An authentik login is not checked against `ALLOW_LIST`. Restrict who may use the authentik application with a group binding in authentik instead.
+
+msg keeps one user per email address. A first login through a new provider joins the existing user with the same verified email, so every provider must vouch for the address:
+
+- GitHub: msg uses the primary verified address.
+- Google: msg rejects a login whose email is not verified.
+- authentik: msg rejects a login unless userinfo has `email_verified: true`. authentik returns `false` by default. Follow [Verify email address](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/) so the claim is `true` only for an address the user has confirmed, and is cleared when the address changes. Do not map it to a constant `true`: anyone who can set their own address in authentik could then sign in as any msg user.
 
 ### Bots
 
@@ -169,11 +179,14 @@ docker compose up
 
 ### Unit and integration tests
 
-No external services required — tests use an in-process Redis (miniredis).
+Redis runs in-process (miniredis). MariaDB must be reachable: start the test instance, which keeps its data in memory and listens on port 3307.
 
 ```sh
-go test ./... -race -timeout 60s -count=1 -short
+make test-db
+go test ./... -race -timeout 120s -count=1 -short
 ```
+
+Each test creates its own database. To use another server, set `TEST_DATABASE_URL` (default `mysql://root:test@127.0.0.1:3307/`); the user must be allowed to create databases.
 
 ### JS linting
 
@@ -223,6 +236,7 @@ Pull and run:
 ```sh
 docker run -p 8080:8080 --env-file .env \
   -e REDIS_URL=redis://your-redis:6379 \
+  -e DATABASE_URL=mysql://msg:secret@your-mariadb:3306/msg \
   ghcr.io/emilhauk/msg:main
 ```
 
@@ -230,18 +244,37 @@ docker run -p 8080:8080 --env-file .env \
 
 ```
 .
-├── main.go                  # Entry point: routes, server startup, room seeding
+├── main.go                  # Entry point: routes, server startup
+├── cmd/                     # createuser and migrate CLIs
+├── db/                      # dbmate migrations and schema dump
 ├── internal/
 │   ├── auth/                # OAuth flow and signed-cookie sessions
 │   ├── handler/             # HTTP handlers (rooms, messages, SSE)
 │   ├── middleware/          # Session validation
 │   ├── model/               # Shared structs
-│   ├── redis/               # Typed Redis helpers
+│   ├── redis/               # Typed Redis helpers (messages, sessions, pub/sub)
+│   ├── store/               # Typed MariaDB helpers (users, rooms, webhooks)
 │   └── tmpl/                # Template rendering
 └── web/
     ├── templates/           # HTML templates (base layout, room, message partials)
     └── static/              # CSS
 ```
+
+## Upgrading from a Redis-only version
+
+Versions before MariaDB kept everything in Redis. Moving is a one-off cutover with the app stopped:
+
+1. Stop msg.
+2. Take a snapshot of Redis (`redis-cli BGSAVE`, then copy `dump.rdb`). The migration rewrites Redis keys, so the snapshot is the only way back.
+3. Create the database and run `dbmate up` against it.
+4. Run `migrate -dry-run` with `REDIS_URL` and `DATABASE_URL` set. It imports inside a transaction that is rolled back and prints what it would do: accounts it merges because they share an email, and conflicts it cannot resolve (two accounts at the same provider, or display names that only differ in a way the database treats as equal). Fix conflicts in Redis and repeat.
+5. Run `migrate`. It imports users, credentials, rooms, access, webhooks and push subscriptions, gives every room a new UUID, and rewrites messages, reactions and activity keys in Redis to match. Running it again repeats only the Redis rewrite.
+6. Start the new version and check it.
+7. Run `migrate cleanup` to delete the Redis keys that now live in MariaDB. They hold emails and password hashes.
+
+What changes for users: room URLs are new, so old links and bookmarks show "Room not found" and the room is reached through the sidebar. Accounts that shared an email are now one account; the newer one is signed out.
+
+The `migrate` binary is in the container image at `/app/migrate`, and the migrations at `/app/db/migrations`.
 
 ## Incoming webhooks
 

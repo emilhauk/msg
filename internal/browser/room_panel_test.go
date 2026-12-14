@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const panelRoom = "room-panel-browser"
+var panelRoom = testutil.UUID("room-panel-browser")
 
 // TestRoomPanelToggle verifies that clicking the burger button opens the room
 // settings panel and that a second click closes it again.
@@ -23,7 +23,7 @@ func TestRoomPanelToggle(t *testing.T) {
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: panelRoom, Name: "Panel Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, panelRoom)
@@ -70,19 +70,19 @@ func TestRoomPanelMembersAndPresence(t *testing.T) {
 	t.Parallel()
 
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: panelRoom + "-presence", Name: "Presence Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID(panelRoom + "-presence"), Name: "Presence Test"})
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 
 	// Grant both users access.
-	ts.GrantAccess(t, panelRoom+"-presence", alice.ID)
-	ts.GrantAccess(t, panelRoom+"-presence", bob.ID)
+	ts.GrantAccess(t, testutil.UUID(panelRoom+"-presence"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID(panelRoom+"-presence"), bob.ID)
 
 	// Mark alice as recently active.
-	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, panelRoom+"-presence"))
+	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, testutil.UUID(panelRoom+"-presence")))
 
 	b := newBrowser(t)
-	page := authPage(t, b, ts, alice, panelRoom+"-presence")
+	page := authPage(t, b, ts, alice, testutil.UUID(panelRoom+"-presence"))
 
 	// Open the panel and wait for content to load.
 	page.MustElement("#room-panel-toggle").MustClick()
@@ -104,14 +104,14 @@ func TestAddMemberAtMention(t *testing.T) {
 
 	// Two rooms: shared (both alice and bob) and target (alice only).
 	// Bob becomes a candidate for target because they share "shared".
-	sharedRoom := panelRoom + "-shared"
-	targetRoom := panelRoom + "-at-mention"
+	sharedRoom := testutil.UUID(panelRoom + "-shared")
+	targetRoom := testutil.UUID(panelRoom + "-at-mention")
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: sharedRoom, Name: "Shared Room"})
 	ts.SeedRoom(t, model.Room{ID: targetRoom, Name: "Target Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, sharedRoom, alice.ID)
 	ts.GrantAccess(t, sharedRoom, bob.ID)
 	ts.GrantAccess(t, targetRoom, alice.ID)
@@ -144,7 +144,7 @@ func TestAddMemberAtMention(t *testing.T) {
 	assert.Contains(t, panelHTML, "Bob", "Bob should appear as a member after being added")
 
 	// Verify server-side: bob should have access to targetRoom.
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), targetRoom, bob.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), targetRoom, bob.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "bob should have access to the target room after being added")
 }
@@ -156,10 +156,10 @@ func TestNewRoomModal(t *testing.T) {
 	t.Parallel()
 
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: panelRoom + "-newroom", Name: "New Room Test"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID(panelRoom + "-newroom"), Name: "New Room Test"})
 
 	b := newBrowser(t)
-	page := authPage(t, b, ts, alice, panelRoom+"-newroom")
+	page := authPage(t, b, ts, alice, testutil.UUID(panelRoom+"-newroom"))
 
 	// Dialog should be closed on initial load.
 	open := page.MustEval(`() => document.getElementById('new-room-dialog').open`).Bool()

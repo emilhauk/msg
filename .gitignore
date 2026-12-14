@@ -2,6 +2,7 @@
 .idea
 tmp
 node_modules
-createuser
-msg
+/createuser
+/msg
+/migrate
 .claude/worktrees

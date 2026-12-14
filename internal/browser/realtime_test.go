@@ -22,10 +22,10 @@ func TestVersionReload(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const versionRoom = "room-version"
+	var versionRoom = testutil.UUID("room-version")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: versionRoom, Name: "Version Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, versionRoom)
@@ -71,10 +71,10 @@ func TestNoDuplicates_SSEReconnect(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const dupRoom = "room-dup-reconnect"
+	var dupRoom = testutil.UUID("room-dup-reconnect")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: dupRoom, Name: "Dup Reconnect Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	// Seed 3 messages with distinct millisecond timestamps.
 	base := time.Now().UnixMilli()
@@ -124,11 +124,11 @@ func TestNoDuplicates_Scrollback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const scrollRoom = "room-dup-scroll"
+	var scrollRoom = testutil.UUID("room-dup-scroll")
 	const total = 55 // more than the 50-message initial load cap
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: scrollRoom, Name: "Dup Scroll Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	// Seed 55 messages with distinct millisecond timestamps.
 	base := time.Now().UnixMilli()
@@ -202,10 +202,10 @@ func TestFastResume_VisibilityChange(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const resumeRoom = "room-resume"
+	var resumeRoom = testutil.UUID("room-resume")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: resumeRoom, Name: "Resume Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, resumeRoom)
@@ -267,11 +267,11 @@ func TestCatchUp_StaleContentRefreshedOnResume(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const catchupRoom = "room-catchup-stale"
+	var catchupRoom = testutil.UUID("room-catchup-stale")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: catchupRoom, Name: "Catch-Up Stale Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, catchupRoom, bob.ID)
 
 	msg := seedMessage(t, ts, alice, catchupRoom, "original text")
