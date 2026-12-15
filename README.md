@@ -246,7 +246,7 @@ docker run -p 8080:8080 --env-file .env \
 .
 ├── main.go                  # Entry point: routes, server startup
 ├── cmd/                     # createuser and migrate CLIs
-├── db/                      # dbmate migrations and schema dump
+├── db/                      # dbmate migrations
 ├── internal/
 │   ├── auth/                # OAuth flow and signed-cookie sessions
 │   ├── handler/             # HTTP handlers (rooms, messages, SSE)

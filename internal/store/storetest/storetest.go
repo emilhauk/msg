@@ -5,8 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"io/fs"
 	"net/url"
 	"os"
+	"path"
+	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -39,7 +42,7 @@ func New(t testing.TB) *store.Store {
 	}
 	admin := sql.OpenDB(connector)
 	ctx := context.Background()
-	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name+"; USE "+name+"; "+db.Schema); err != nil {
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+name+"; USE "+name+"; "+schema(t)); err != nil {
 		admin.Close()
 		t.Fatalf("storetest: create database on %s (start it with `make test-db`): %v", cfg.Addr, err)
 	}
@@ -57,4 +60,24 @@ func New(t testing.TB) *store.Store {
 		admin.Close()
 	})
 	return s
+}
+
+func schema(t testing.TB) string {
+	files, err := fs.Glob(db.Migrations, "migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("storetest: no migrations found: %v", err)
+	}
+	var b strings.Builder
+	b.WriteString("CREATE TABLE schema_migrations (version VARCHAR(128) PRIMARY KEY);\n")
+	for _, f := range files {
+		raw, err := fs.ReadFile(db.Migrations, f)
+		if err != nil {
+			t.Fatalf("storetest: %v", err)
+		}
+		up, _, _ := strings.Cut(string(raw), "-- migrate:down")
+		version, _, _ := strings.Cut(path.Base(f), "_")
+		b.WriteString(strings.TrimRight(strings.TrimSpace(up), ";"))
+		b.WriteString(";\nINSERT INTO schema_migrations VALUES ('" + version + "');\n")
+	}
+	return b.String()
 }

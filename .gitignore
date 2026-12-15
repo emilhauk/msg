@@ -6,3 +6,4 @@ node_modules
 /msg
 /migrate
 .claude/worktrees
+/db/schema.sql

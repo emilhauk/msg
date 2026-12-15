@@ -67,7 +67,7 @@ internal/
     webhooks.go                # webhooks (and their author users)
     push.go                    # push_subscriptions
     legacy.go                  # ImportLegacy, used only by cmd/migrate
-    storetest/storetest.go     # New(t): one MariaDB database per test, loaded from db/schema.sql
+    storetest/storetest.go     # New(t): one MariaDB database per test, built from db/migrations
   storage/
     s3.go                      # S3Client: PresignPut, PublicURL, KeyFromURL, DeleteObjects, MediaKey
   webpush/
@@ -99,8 +99,7 @@ cmd/
   migrate/main.go              # CLI: one-off move from the Redis-only layout to MariaDB; delete after the cutover
 db/
   migrations/                  # dbmate migrations (-- migrate:up / -- migrate:down)
-  schema.sql                   # written by dbmate; loaded by tests; do not edit by hand
-  db.go                        # embeds both
+  db.go                        # embeds the migrations
 compose.yml                    # Docker Compose: app + Redis + MariaDB + RedisInsight + MinIO; dbmate (profile tools); mariadb-test (profile test)
 Dockerfile / Dockerfile.prod   # Dev and production builds
 .air.toml                      # Air live-reload config (dev)
@@ -174,7 +173,7 @@ Handlers hold both clients (`Store`, `Redis`) and compose across them. There is 
 
 ## MariaDB Schema
 
-Source of truth: `db/migrations/`. `db/schema.sql` is the dump dbmate writes.
+Source of truth: `db/migrations/`. dbmate also writes a dump to `db/schema.sql`; it is gitignored and nothing reads it.
 
 ```
 users                 id (UUID, PK), name (unique), avatar_url, email (unique, nullable), created_at
@@ -198,7 +197,7 @@ push_subscriptions    user_id + endpoint_hash (PK), endpoint, subscription (JSON
 
 dbmate, run by hand: `make db-up` in development, `dbmate up` before starting a new version in production. At startup `store.CheckMigrations` compares the migration files embedded in the binary with `schema_migrations` and refuses to start when one is missing. The app's database user needs no DDL rights.
 
-After adding a migration, run `make db-up` so `db/schema.sql` is rewritten. Tests load that file.
+Tests apply the `-- migrate:up` part of every migration file, so a new migration needs no extra step to reach them.
 
 ## Redis Key Schema
 
@@ -541,7 +540,7 @@ npm run lint                                           # JS linting (oxlint)
 - `testutil.UUID("name")` — the same UUID for the same name. User and room IDs must be UUIDs, so fixtures are written `testutil.UUID("room1")`
 - `testutil.NoRedirectClient()` — `*http.Client` that stops at 302
 
-**MariaDB in tests** — `storetest.New(t)` creates a database per test on the server named by `TEST_DATABASE_URL` (default `mysql://root:test@127.0.0.1:3307/`, the compose `mariadb-test` service), loads `db/schema.sql` and drops the database afterwards. Tests fail when the server is unreachable; they do not skip. CI runs the same image as a service container.
+**MariaDB in tests** — `storetest.New(t)` creates a database per test on the server named by `TEST_DATABASE_URL` (default `mysql://root:test@127.0.0.1:3307/`, the compose `mariadb-test` service), applies the migrations in `db/migrations` and drops the database afterwards. Tests fail when the server is unreachable; they do not skip. CI runs the same image as a service container.
 
 **Key patterns:**
 - POST/DELETE/PATCH/reaction toggle all return **204**; tests assert status + verify pub/sub payload by subscribing before issuing the request.
