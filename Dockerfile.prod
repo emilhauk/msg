@@ -10,7 +10,8 @@ RUN go mod download
 COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.buildVersion=${GIT_SHA}" -o /msg . && \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /createuser ./cmd/createuser
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /createuser ./cmd/createuser && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /migrate ./cmd/migrate
 
 FROM alpine:3.25
 
@@ -20,6 +21,8 @@ WORKDIR /app
 
 COPY --from=builder /msg /app/msg
 COPY --from=builder /createuser /app/createuser
+COPY --from=builder /migrate /app/migrate
+COPY --from=builder /app/db/migrations ./db/migrations
 COPY --from=builder /app/web ./web
 
 EXPOSE 8080

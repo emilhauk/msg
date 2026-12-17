@@ -7,19 +7,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/rs/zerolog/log"
 
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
-	"github.com/google/uuid"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 // oauthIdentity holds the provider-scoped identity returned by an OAuth provider.
@@ -34,13 +33,16 @@ type oauthIdentity struct {
 	Name string
 	// AvatarURL is the avatar URL from the provider (used to seed a new user).
 	AvatarURL string
-	// Email is the verified primary email (used for access-list checks only).
+	// Email is an address the provider has verified. It selects the user
+	// when the provider account is new, so an unverified address must never
+	// end up here.
 	Email string
 }
 
 // Handler holds dependencies for OAuth and session handlers.
 type Handler struct {
 	Redis              *redisclient.Client
+	Store              *store.Store
 	SessionSecret      []byte
 	BaseURL            string
 	OpenRegistration   bool
@@ -133,7 +135,7 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			"client_id":     {h.AuthentikClientID},
 			"redirect_uri":  {h.BaseURL + "/auth/authentik/callback"},
 			"response_type": {"code"},
-			"scope":         {"openid profile"},
+			"scope":         {"openid profile email"},
 			"state":         {state},
 		}.Encode()
 	default:
@@ -249,29 +251,39 @@ func (h *Handler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	// If the user is already logged in, this is a "connect provider" flow.
 	if existingUser := h.resolveExistingSession(r); existingUser != nil {
-		identityOwner, _ := h.Redis.GetUserByIdentity(r.Context(), identity.Provider, identity.ProviderUserID)
+		identityOwner, _ := h.Store.GetUserByAccount(r.Context(), identity.Provider, identity.ProviderUserID)
 		if identityOwner != nil && identityOwner.ID != existingUser.ID {
 			http.Redirect(w, r, "/?error=identity_taken", http.StatusFound)
 			return
 		}
 		if identityOwner == nil {
-			if err := h.Redis.LinkIdentity(r.Context(), existingUser.ID, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL); err != nil {
+			err := h.Store.LinkAccount(r.Context(), existingUser.ID, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
+			if errors.Is(err, store.ErrVendorLinked) || errors.Is(err, store.ErrAccountTaken) {
+				http.Redirect(w, r, "/?error=identity_taken", http.StatusFound)
+				return
+			}
+			if err != nil {
 				http.Error(w, "failed to link identity", http.StatusInternalServerError)
 				return
 			}
 		} else {
-			// Refresh provider-stored name/avatar on existing identity.
-			_ = h.Redis.UpdateIdentityProfile(r.Context(), identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
+			_ = h.Store.MarkAccountAsserted(r.Context(), identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
 		}
 		http.Redirect(w, r, "/?settings=profile", http.StatusFound)
 		return
 	}
 
-	if err := h.createSession(r.Context(), w, identity); err != nil {
+	err = h.createSession(r.Context(), w, identity)
+	if errors.Is(err, store.ErrVendorLinked) {
+		http.Redirect(w, r, "/login?error=account_conflict", http.StatusFound)
+		return
+	}
+	if err != nil {
+		log.Ctx(r.Context()).Error().Err(err).Str("provider", provider).Msg("login: create session")
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, r, "/rooms/bemro", http.StatusFound)
+	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 // resolveExistingSession checks if the request has a valid session cookie.
@@ -282,7 +294,8 @@ func (h *Handler) resolveExistingSession(r *http.Request) *model.User {
 	if err != nil {
 		return nil
 	}
-	user, _ := h.Redis.GetSession(r.Context(), token)
+	userID, _ := h.Redis.GetSession(r.Context(), token)
+	user, _ := h.Store.GetUser(r.Context(), userID)
 	return user
 }
 
@@ -296,57 +309,66 @@ func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusFound)
 }
 
-// createSession resolves or creates a canonical user for the given OAuth
-// identity, links the identity if it is new, and issues a signed session cookie.
+// createSession finds the user for a provider login, creating or linking as
+// needed, and issues a signed session cookie.
 func (h *Handler) createSession(ctx context.Context, w http.ResponseWriter, identity *oauthIdentity) error {
-	// Look up whether we already have a canonical user for this identity.
-	user, err := h.Redis.GetUserByIdentity(ctx, identity.Provider, identity.ProviderUserID)
+	user, err := h.resolveUser(ctx, identity)
 	if err != nil {
-		return fmt.Errorf("look up identity: %w", err)
-	}
-
-	if user == nil {
-		// First time we see this identity — create a new canonical user.
-		userID := uuid.New().String()
-
-		// Claim a unique display name. The provider name is preferred, but if
-		// another user already has it we append a numeric suffix.
-		displayName := h.Redis.ClaimUniqueName(ctx, identity.Name, userID)
-
-		user = &model.User{
-			ID:        userID,
-			Name:      displayName,
-			AvatarURL: identity.AvatarURL,
-			Email:     identity.Email,
-			CreatedAt: strconv.FormatInt(time.Now().UnixMilli(), 10),
-		}
-		if err := h.Redis.CreateUser(ctx, *user); err != nil {
-			return fmt.Errorf("create user: %w", err)
-		}
-		if err := h.Redis.LinkIdentity(ctx, user.ID, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL); err != nil {
-			return fmt.Errorf("link identity: %w", err)
-		}
-	} else {
-		// Known identity — refresh the provider-stored name and avatar on the
-		// identity hash. The user's own avatar_url is left untouched so a
-		// custom upload (or an explicit provider choice) is preserved.
-		_ = h.Redis.UpdateIdentityProfile(ctx, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
+		return err
 	}
 
 	signed, err := SignToken(h.SessionSecret)
 	if err != nil {
 		return err
 	}
-	// Extract the raw token portion for Redis storage.
 	token, err := VerifyToken(h.SessionSecret, signed)
 	if err != nil {
 		return err
 	}
-	if err := h.Redis.SetSession(ctx, token, *user); err != nil {
+	if err := h.Redis.SetSession(ctx, token, user.ID); err != nil {
 		return err
 	}
 	SetCookie(w, signed, h.secure())
 	return nil
+}
+
+func (h *Handler) resolveUser(ctx context.Context, identity *oauthIdentity) (*model.User, error) {
+	user, err := h.Store.GetUserByAccount(ctx, identity.Provider, identity.ProviderUserID)
+	if err != nil {
+		return nil, fmt.Errorf("look up account: %w", err)
+	}
+	if user != nil {
+		_ = h.Store.MarkAccountAsserted(ctx, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
+		if user.Email == "" && identity.Email != "" {
+			_ = h.Store.SetUserEmailIfEmpty(ctx, user.ID, identity.Email)
+		}
+		return user, nil
+	}
+
+	// ponytail: one retry covers a concurrent first login with the same email
+	for attempt := 0; attempt < 2; attempt++ {
+		byEmail, err := h.Store.GetUserByEmail(ctx, identity.Email)
+		if err != nil {
+			return nil, fmt.Errorf("look up email: %w", err)
+		}
+		if byEmail != nil {
+			if err := h.Store.LinkAccount(ctx, byEmail.ID, identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL); err != nil {
+				return nil, fmt.Errorf("link account: %w", err)
+			}
+			return byEmail, nil
+		}
+		user, err = h.Store.CreateUserWithAccount(ctx,
+			model.User{Name: identity.Name, AvatarURL: identity.AvatarURL, Email: identity.Email},
+			identity.Provider, identity.ProviderUserID, identity.Name, identity.AvatarURL)
+		if errors.Is(err, store.ErrEmailTaken) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("create user: %w", err)
+		}
+		return user, nil
+	}
+	return nil, store.ErrEmailTaken
 }
 
 // exchangeGitHubCode exchanges an authorization code for an access token.
@@ -398,7 +420,6 @@ func (h *Handler) fetchGitHubUser(ctx context.Context, accessToken string) (*oau
 		Login     string `json:"login"`
 		Name      string `json:"name"`
 		AvatarURL string `json:"avatar_url"`
-		Email     string `json:"email"`
 	}
 	if err := githubGet(ctx, accessToken, "https://api.github.com/user", &ghUser); err != nil {
 		return nil, err
@@ -410,23 +431,19 @@ func (h *Handler) fetchGitHubUser(ctx context.Context, accessToken string) (*oau
 		name = ghUser.Login
 	}
 
-	// GitHub may not expose the email in /user if the user has set it private.
-	// Fetch verified primary email from /user/emails.
-	email := ghUser.Email
-	if email == "" {
-		var emails []struct {
-			Email    string `json:"email"`
-			Primary  bool   `json:"primary"`
-			Verified bool   `json:"verified"`
-		}
-		if err := githubGet(ctx, accessToken, "https://api.github.com/user/emails", &emails); err != nil {
-			return nil, err
-		}
-		for _, e := range emails {
-			if e.Primary && e.Verified {
-				email = e.Email
-				break
-			}
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := githubGet(ctx, accessToken, "https://api.github.com/user/emails", &emails); err != nil {
+		return nil, err
+	}
+	email := ""
+	for _, e := range emails {
+		if e.Primary && e.Verified {
+			email = e.Email
+			break
 		}
 	}
 
@@ -515,6 +532,8 @@ func (h *Handler) fetchAuthentikUser(ctx context.Context, code string) (*oauthId
 		Name              string `json:"name"`
 		PreferredUsername string `json:"preferred_username"`
 		Picture           string `json:"picture"`
+		Email             string `json:"email"`
+		EmailVerified     bool   `json:"email_verified"`
 	}
 	if err := getJSON(ctx, cfg.UserinfoEndpoint, accessToken, &u); err != nil {
 		return nil, err
@@ -522,11 +541,16 @@ func (h *Handler) fetchAuthentikUser(ctx context.Context, code string) (*oauthId
 	if u.Sub == "" {
 		return nil, fmt.Errorf("authentik: userinfo has no subject")
 	}
+	email := strings.ToLower(strings.TrimSpace(u.Email))
+	if !u.EmailVerified || email == "" {
+		return nil, fmt.Errorf("authentik: email not verified")
+	}
 	return &oauthIdentity{
 		Provider:       "authentik",
 		ProviderUserID: u.Sub,
 		Name:           cmp.Or(u.Name, u.PreferredUsername),
 		AvatarURL:      u.Picture,
+		Email:          email,
 	}, nil
 }
 

@@ -63,7 +63,7 @@ func TestHandleToggle_Off(t *testing.T) {
 
 	// First toggle: adds alice's ❤️.
 	postReaction()
-	reactions, err := ts.Redis.GetReactions(context.Background(), msg.ID, alice.ID)
+	reactions, err := ts.Redis.GetReactions(context.Background(), msg.ID, alice.ID, ts.Store.GetUsers)
 	require.NoError(t, err)
 	found := false
 	for _, r := range reactions {
@@ -75,7 +75,7 @@ func TestHandleToggle_Off(t *testing.T) {
 
 	// Second toggle: removes alice's ❤️.
 	postReaction()
-	reactions, err = ts.Redis.GetReactions(context.Background(), msg.ID, alice.ID)
+	reactions, err = ts.Redis.GetReactions(context.Background(), msg.ID, alice.ID, ts.Store.GetUsers)
 	require.NoError(t, err)
 	for _, r := range reactions {
 		assert.False(t, r.Emoji == "❤️" && r.ReactedByMe,

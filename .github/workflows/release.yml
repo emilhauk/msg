@@ -19,12 +19,25 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+        ports:
+          - 3307:3306
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go test ./... -race -timeout 60s -count=1 -short
+      - run: go test ./... -race -timeout 120s -count=1 -short
 
   lint:
     runs-on: ubuntu-latest
@@ -46,6 +59,19 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: test
+        ports:
+          - 3307:3306
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

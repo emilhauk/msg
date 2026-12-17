@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/emilhauk/msg/internal/testutil"
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
-	"github.com/stretchr/testify/require"
 )
 
 // enterMsgNavMode focuses the compose textarea via a real pointer click, clears
@@ -44,11 +42,11 @@ func TestKeyboard_E_Ignored_OtherUserMessage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const kbRoom = "room-kb-e-ignored"
+	var kbRoom = testutil.UUID("room-kb-e-ignored")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: kbRoom, Name: "Keyboard Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, kbRoom, bob.ID)
 
 	b := newBrowser(t)
@@ -85,11 +83,11 @@ func TestKeyboard_D_Ignored_OtherUserMessage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const kbRoom = "room-kb-d-ignored"
+	var kbRoom = testutil.UUID("room-kb-d-ignored")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: kbRoom, Name: "Keyboard Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, kbRoom, bob.ID)
 
 	b := newBrowser(t)
@@ -123,10 +121,10 @@ func TestKeyboard_E_Works_OwnMessage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const kbRoom = "room-kb-e-own"
+	var kbRoom = testutil.UUID("room-kb-e-own")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: kbRoom, Name: "Keyboard Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	// Seed alice's own message on initial load (server renders buttons visible).
 	seedMessage(t, ts, alice, kbRoom, "alice's own message")
@@ -158,10 +156,10 @@ func TestKeyboard_D_Works_OwnMessage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping browser test in short mode")
 	}
-	const kbRoom = "room-kb-d-own"
+	var kbRoom = testutil.UUID("room-kb-d-own")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: kbRoom, Name: "Keyboard Test"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	seedMessage(t, ts, alice, kbRoom, "alice's own message")
 

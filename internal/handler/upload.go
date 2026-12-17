@@ -10,6 +10,7 @@ import (
 	"github.com/emilhauk/msg/internal/middleware"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
 )
 
 const maxUploadBytes = 50 << 20 // 50 MiB
@@ -27,6 +28,7 @@ var allowedContentTypes = map[string]bool{
 // UploadHandler handles presigned URL generation for direct-to-S3 uploads.
 type UploadHandler struct {
 	Redis *redisclient.Client
+	Store *store.Store
 	S3    *storage.S3Client
 }
 
@@ -49,7 +51,7 @@ func (h *UploadHandler) HandlePresignURL(w http.ResponseWriter, r *http.Request)
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return

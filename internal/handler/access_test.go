@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -67,5 +68,47 @@ func TestRoomAccess_Forbidden(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, resp.StatusCode,
 				"%s %s should return 403 when user has no room access", tc.method, tc.path)
 		})
+	}
+}
+
+func TestSession_DeletedUserIsLockedOutAtOnce(t *testing.T) {
+	ts := testutil.NewTestServer(t)
+	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
+	ts.GrantAccess(t, testRoom, alice.ID)
+	cookie := ts.AuthCookie(t, alice)
+	client := testutil.NoRedirectClient()
+
+	get := func() *http.Response {
+		req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/"+testRoom, nil)
+		req.AddCookie(cookie)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp
+	}
+	require.Equal(t, http.StatusOK, get().StatusCode)
+
+	require.NoError(t, ts.Store.DeleteUser(context.Background(), alice.ID))
+
+	resp := get()
+	assert.Equal(t, http.StatusFound, resp.StatusCode)
+	assert.Equal(t, "/login", resp.Header.Get("Location"))
+}
+
+func TestRoom_OnlyCanonicalIDIsAccepted(t *testing.T) {
+	ts := testutil.NewTestServer(t)
+	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
+	ts.GrantAccess(t, testRoom, alice.ID)
+	cookie := ts.AuthCookie(t, alice)
+
+	for _, id := range []string{strings.ToUpper(testRoom), strings.ReplaceAll(testRoom, "-", ""), "{" + testRoom + "}"} {
+		form := url.Values{"text": {"lands in a different redis key"}}
+		req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/"+id+"/messages", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(cookie)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, id)
 	}
 }

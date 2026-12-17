@@ -7,6 +7,50 @@ services:
     volumes:
       - redis_data:/data
 
+  mariadb:
+    image: mariadb:11.8
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: msg
+      MARIADB_USER: msg
+      MARIADB_PASSWORD: msg
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  dbmate:
+    image: ghcr.io/amacneil/dbmate:2.35.0
+    profiles: ["tools"]
+    volumes:
+      - ./db:/db
+    environment:
+      DATABASE_URL: mysql://msg:msg@mariadb:3306/msg
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  mariadb-test:
+    image: mariadb:11.8
+    profiles: ["test"]
+    ports:
+      - "3307:3306"
+    tmpfs:
+      - /var/lib/mysql
+    environment:
+      MARIADB_ROOT_PASSWORD: test
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   redisinsight:
     image: redis/redisinsight:latest
     restart: unless-stopped
@@ -32,8 +76,12 @@ services:
       - .env
     environment:
       REDIS_URL: redis://redis:6379
+      DATABASE_URL: mysql://msg:msg@mariadb:3306/msg
     depends_on:
-      - redis
+      redis:
+        condition: service_started
+      mariadb:
+        condition: service_healthy
   storage:
     image: minio/minio:latest
     restart: unless-stopped
@@ -49,5 +97,6 @@ services:
     command: server /data --console-address ":9001"
 volumes:
   redis_data:
+  mariadb_data:
   redisinsight_data:
   storage_data:

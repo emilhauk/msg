@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,7 +13,6 @@ import (
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/input"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // setEditQuery sets the edit textarea value and dispatches an input event,
@@ -37,10 +35,10 @@ func TestEditAutocomplete(t *testing.T) {
 		t.Skip("skipping browser test in short mode")
 	}
 
-	const editACRoom = "room-edit-ac"
+	var editACRoom = testutil.UUID("room-edit-ac")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: editACRoom, Name: "Edit AC"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, editACRoom, alice.ID)
 
 	// Post via HTTP so Alice is recorded as a room member (members ZSet).

@@ -17,6 +17,7 @@ import (
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/tmpl"
 	"github.com/emilhauk/msg/internal/webpush"
 )
@@ -31,6 +32,7 @@ var mentionRe = regexp.MustCompile(`@([\w][\w\s\-]{0,62}[\w]|[\w])`)
 // MessagesHandler handles message posting and history pagination.
 type MessagesHandler struct {
 	Redis    *redisclient.Client
+	Store    *store.Store
 	Renderer *tmpl.Renderer
 	// S3 is optional. When set, attached media files are deleted from the bucket
 	// alongside the message record on deletion.
@@ -45,7 +47,7 @@ func (h *MessagesHandler) HandlePost(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -131,7 +133,7 @@ func (h *MessagesHandler) saveAndBroadcast(ctx context.Context, msg *model.Messa
 	if err := h.Redis.SaveMessage(ctx, *msg); err != nil {
 		return err
 	}
-	hydrateReply(ctx, h.Redis, msg)
+	hydrateReply(ctx, h.Redis, h.Store, msg)
 
 	html, err := h.Renderer.RenderString("message.html", model.MessageView{Message: msg, CurrentUserID: ""})
 	if err == nil {
@@ -172,7 +174,7 @@ func (h *MessagesHandler) sendPushNotifications(msg model.Message, mentionedName
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	members, err := h.Redis.GetRoomAccessList(ctx, msg.RoomID)
+	members, err := h.Store.GetRoomAccessList(ctx, msg.RoomID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("webpush: get room members")
 		return
@@ -208,13 +210,13 @@ func (h *MessagesHandler) sendPushNotifications(msg model.Message, mentionedName
 			continue // user is actively viewing this room
 		}
 
-		subs, err := h.Redis.GetAllPushSubscriptions(ctx, memberID)
+		subs, err := h.Store.GetPushSubscriptions(ctx, memberID)
 		if err != nil || len(subs) == 0 {
 			continue
 		}
 
 		// Fetch member name to check if they were mentioned.
-		member, err := h.Redis.GetUser(ctx, memberID)
+		member, err := h.Store.GetUser(ctx, memberID)
 		if err != nil || member == nil {
 			continue
 		}
@@ -280,7 +282,7 @@ func (h *MessagesHandler) sendPushNotifications(msg model.Message, mentionedName
 
 		expired := h.Push.SendToMany(ctx, subs, payload)
 		for _, endpoint := range expired {
-			_ = h.Redis.DeletePushSubscription(ctx, memberID, endpoint)
+			_ = h.Store.DeletePushSubscription(ctx, memberID, endpoint)
 		}
 	}
 }
@@ -291,7 +293,7 @@ func (h *MessagesHandler) publishUnreadEvents(roomID, senderID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	members, err := h.Redis.GetRoomAccessList(ctx, roomID)
+	members, err := h.Store.GetRoomAccessList(ctx, roomID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("unread: get room members")
 		return
@@ -318,7 +320,7 @@ func (h *MessagesHandler) HandleHistory(w http.ResponseWriter, r *http.Request) 
 	roomID := r.PathValue("id")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -349,7 +351,7 @@ func (h *MessagesHandler) HandleHistory(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "failed to load messages", http.StatusInternalServerError)
 			return
 		}
-		if err := hydrateMessages(r.Context(), h.Redis, msgs, user.ID); err != nil {
+		if err := hydrateMessages(r.Context(), h.Redis, h.Store, msgs, user.ID); err != nil {
 			http.Error(w, "failed to load message data", http.StatusInternalServerError)
 			return
 		}
@@ -383,7 +385,7 @@ func (h *MessagesHandler) HandleHistory(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "failed to load messages", http.StatusInternalServerError)
 			return
 		}
-		if err := hydrateMessages(r.Context(), h.Redis, msgs, user.ID); err != nil {
+		if err := hydrateMessages(r.Context(), h.Redis, h.Store, msgs, user.ID); err != nil {
 			http.Error(w, "failed to load message data", http.StatusInternalServerError)
 			return
 		}
@@ -414,7 +416,7 @@ func (h *MessagesHandler) HandleHistory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := hydrateMessages(r.Context(), h.Redis, msgs, user.ID); err != nil {
+	if err := hydrateMessages(r.Context(), h.Redis, h.Store, msgs, user.ID); err != nil {
 		http.Error(w, "failed to load message data", http.StatusInternalServerError)
 		return
 	}
@@ -446,7 +448,7 @@ func (h *MessagesHandler) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	msgID := r.PathValue("msgID")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -504,7 +506,7 @@ func (h *MessagesHandler) HandleEdit(w http.ResponseWriter, r *http.Request) {
 	msgID := r.PathValue("msgID")
 	user := middleware.UserFromContext(r.Context())
 
-	ok, err := h.Redis.IsRoomAccessible(r.Context(), roomID, user.ID)
+	ok, err := h.Store.IsRoomAccessible(r.Context(), roomID, user.ID)
 	if err != nil || !ok {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -549,7 +551,7 @@ func (h *MessagesHandler) HandleEdit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Hydrate with user, unfurl, and reactions for accurate re-render.
-	if err := hydrateMessages(r.Context(), h.Redis, []*model.Message{msg}, user.ID); err != nil {
+	if err := hydrateMessages(r.Context(), h.Redis, h.Store, []*model.Message{msg}, user.ID); err != nil {
 		http.Error(w, "failed to hydrate message", http.StatusInternalServerError)
 		return
 	}
@@ -566,9 +568,9 @@ func (h *MessagesHandler) HandleEdit(w http.ResponseWriter, r *http.Request) {
 
 // hydrateMessages fetches user, unfurl, and reaction data for a slice of
 // messages in-place. currentUserID is used to set ReactedByMe on reactions.
-func hydrateMessages(ctx context.Context, redis *redisclient.Client, msgs []*model.Message, currentUserID string) error {
+func hydrateMessages(ctx context.Context, redis *redisclient.Client, st *store.Store, msgs []*model.Message, currentUserID string) error {
 	for _, m := range msgs {
-		u, err := redis.GetUser(ctx, m.UserID)
+		u, err := st.GetUser(ctx, m.UserID)
 		if err != nil {
 			return err
 		}
@@ -586,18 +588,18 @@ func hydrateMessages(ctx context.Context, redis *redisclient.Client, msgs []*mod
 			}
 		}
 
-		reactions, err := redis.GetReactions(ctx, m.ID, currentUserID)
+		reactions, err := redis.GetReactions(ctx, m.ID, currentUserID, st.GetUsers)
 		if err == nil {
 			m.Reactions = reactions
 		}
-		hydrateReply(ctx, redis, m)
+		hydrateReply(ctx, redis, st, m)
 	}
 	return nil
 }
 
 // hydrateReply loads the quoted parent message (with its author) for a reply.
 // A missing parent leaves ReplyTo nil so the template renders a placeholder.
-func hydrateReply(ctx context.Context, redis *redisclient.Client, m *model.Message) {
+func hydrateReply(ctx context.Context, redis *redisclient.Client, st *store.Store, m *model.Message) {
 	if m.ReplyToID == "" {
 		return
 	}
@@ -605,7 +607,7 @@ func hydrateReply(ctx context.Context, redis *redisclient.Client, m *model.Messa
 	if err != nil || parent == nil {
 		return
 	}
-	parent.User, _ = redis.GetUser(ctx, parent.UserID)
+	parent.User, _ = st.GetUser(ctx, parent.UserID)
 	m.ReplyTo = parent
 }
 

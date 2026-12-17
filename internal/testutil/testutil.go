@@ -12,12 +12,16 @@ import (
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
+
 	"github.com/emilhauk/msg/internal/auth"
 	"github.com/emilhauk/msg/internal/handler"
 	"github.com/emilhauk/msg/internal/middleware"
 	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
+	"github.com/emilhauk/msg/internal/store/storetest"
 	"github.com/emilhauk/msg/internal/tmpl"
 	"github.com/emilhauk/msg/internal/webpush"
 )
@@ -31,18 +35,24 @@ var testSecret = func() []byte {
 	return s
 }()
 
+func UUID(name string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String()
+}
+
 // TestServer wraps an httptest.Server with direct access to the underlying
-// miniredis instance and redis client for seeding and asserting state.
+// miniredis instance, redis client and MariaDB store for seeding and asserting state.
 type TestServer struct {
 	Server *httptest.Server
 	Redis  *redisclient.Client
+	Store  *store.Store
 	MR     *miniredis.Miniredis
 	Secret []byte
 	S3     *storage.S3Client // non-nil; uses a fake endpoint for URL generation only
 }
 
 // NewTestServer creates a fully wired HTTP test server backed by an in-process
-// miniredis. All resources are automatically cleaned up via t.Cleanup.
+// miniredis and its own MariaDB database (see storetest). All resources are
+// automatically cleaned up via t.Cleanup.
 func NewTestServer(t *testing.T) *TestServer {
 	return newTestServer(t, nil)
 }
@@ -63,6 +73,8 @@ func newTestServer(t *testing.T, push *webpush.Sender) *TestServer {
 		t.Fatalf("testutil: connect to miniredis: %v", err)
 	}
 	t.Cleanup(func() { rc.Close() })
+
+	st := storetest.New(t)
 
 	// Templates are loaded from the "web/" directory. All test packages sit
 	// two levels below the module root (internal/<pkg>/), so ../../web is always
@@ -86,23 +98,25 @@ func newTestServer(t *testing.T, push *webpush.Sender) *TestServer {
 		t.Fatalf("testutil: create S3 client: %v", err)
 	}
 
-	mux := buildMux(rc, renderer, webFS, testSecret, push, s3c)
+	mux := buildMux(rc, st, renderer, webFS, testSecret, push, s3c)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
 	return &TestServer{
 		Server: srv,
 		Redis:  rc,
+		Store:  st,
 		MR:     mr,
 		Secret: testSecret,
 		S3:     s3c,
 	}
 }
 
-// AuthCookie creates a session for user directly in miniredis and returns a
-// signed cookie ready to attach to test requests. This avoids the login flow.
+// AuthCookie stores user (see SeedUser), creates a session for it and returns
+// a signed cookie ready to attach to test requests. This avoids the login flow.
 func (ts *TestServer) AuthCookie(t *testing.T, user model.User) *http.Cookie {
 	t.Helper()
+	ts.SeedUser(t, user)
 	signed, err := auth.SignToken(ts.Secret)
 	if err != nil {
 		t.Fatalf("testutil: sign token: %v", err)
@@ -111,24 +125,61 @@ func (ts *TestServer) AuthCookie(t *testing.T, user model.User) *http.Cookie {
 	if err != nil {
 		t.Fatalf("testutil: verify token: %v", err)
 	}
-	if err := ts.Redis.SetSession(context.Background(), token, user); err != nil {
+	if err := ts.Redis.SetSession(context.Background(), token, user.ID); err != nil {
 		t.Fatalf("testutil: set session: %v", err)
 	}
 	return &http.Cookie{Name: "session", Value: signed}
 }
 
-// SeedRoom inserts a room record into miniredis.
+func (ts *TestServer) SeedUser(t *testing.T, user model.User) {
+	t.Helper()
+	ctx := context.Background()
+	existing, err := ts.Store.GetUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("testutil: seed user %q: %v", user.ID, err)
+	}
+	if existing == nil {
+		created, err := ts.Store.CreateUser(ctx, user)
+		if err != nil {
+			t.Fatalf("testutil: seed user %q: %v", user.ID, err)
+		}
+		if user.Name != "" && created.Name != user.Name {
+			t.Fatalf("testutil: seed user %q: name %q is taken", user.ID, user.Name)
+		}
+		return
+	}
+	if user.Name != "" && user.Name != existing.Name {
+		if err := ts.Store.UpdateUserName(ctx, user.ID, user.Name); err != nil {
+			t.Fatalf("testutil: seed user %q: %v", user.ID, err)
+		}
+	}
+	if user.AvatarURL != "" && user.AvatarURL != existing.AvatarURL {
+		if err := ts.Store.UpdateUserAvatar(ctx, user.ID, user.AvatarURL); err != nil {
+			t.Fatalf("testutil: seed user %q: %v", user.ID, err)
+		}
+	}
+	if user.Email != "" {
+		if err := ts.Store.SetUserEmailIfEmpty(ctx, user.ID, user.Email); err != nil {
+			t.Fatalf("testutil: seed user %q: %v", user.ID, err)
+		}
+	}
+}
+
+// SeedRoom inserts a room record. room.ID must be a UUID (see UUID).
 func (ts *TestServer) SeedRoom(t *testing.T, room model.Room) {
 	t.Helper()
-	if err := ts.Redis.SeedRoom(context.Background(), room); err != nil {
+	if err := ts.Store.SeedRoom(context.Background(), room); err != nil {
 		t.Fatalf("testutil: seed room %q: %v", room.ID, err)
 	}
 }
 
-// GrantAccess adds userID to roomID's access list.
 func (ts *TestServer) GrantAccess(t *testing.T, roomID, userID string) {
 	t.Helper()
-	if err := ts.Redis.AddRoomAccess(context.Background(), roomID, userID); err != nil {
+	ctx := context.Background()
+	if existing, _ := ts.Store.GetUser(ctx, userID); existing == nil {
+		ts.SeedUser(t, model.User{ID: userID, Name: "user-" + userID})
+	}
+	if err := ts.Store.AddRoomAccess(ctx, roomID, userID); err != nil {
 		t.Fatalf("testutil: grant access %q→%q: %v", userID, roomID, err)
 	}
 }
@@ -136,28 +187,31 @@ func (ts *TestServer) GrantAccess(t *testing.T, roomID, userID string) {
 // buildMux mirrors the route wiring in main.go with password auth always
 // enabled and optional integrations (S3) omitted.
 // push may be nil — when non-nil it is wired into MessagesHandler for push dispatch tests.
-func buildMux(rc *redisclient.Client, renderer *tmpl.Renderer, webFS fs.FS, secret []byte, push *webpush.Sender, s3c *storage.S3Client) http.Handler {
+func buildMux(rc *redisclient.Client, st *store.Store, renderer *tmpl.Renderer, webFS fs.FS, secret []byte, push *webpush.Sender, s3c *storage.S3Client) http.Handler {
 	passwordHandler := &auth.PasswordHandler{
 		Redis:            rc,
+		Store:            st,
 		SessionSecret:    secret,
 		OpenRegistration: true, // no allow-list by default; tests can use a restricted server
 	}
 	roomsHandler := &handler.RoomsHandler{
 		Redis:         rc,
+		Store:         st,
 		Renderer:      renderer,
 		BaseURL:       "http://localhost",
 		JoinApprovers: []string{"approver@example.com"},
 	}
-	messagesHandler := &handler.MessagesHandler{Redis: rc, Renderer: renderer, Push: push}
-	reactionsHandler := &handler.ReactionsHandler{Redis: rc, Renderer: renderer}
-	sseHandler := &handler.SSEHandler{Redis: rc, Version: "test"}
+	messagesHandler := &handler.MessagesHandler{Redis: rc, Store: st, Renderer: renderer, Push: push}
+	reactionsHandler := &handler.ReactionsHandler{Redis: rc, Store: st, Renderer: renderer}
+	sseHandler := &handler.SSEHandler{Redis: rc, Store: st, Version: "test"}
 	notificationsHandler := &handler.NotificationsHandler{
 		Redis:          rc,
+		Store:          st,
 		Push:           push,
 		VAPIDPublicKey: "test-vapid-public-key",
 	}
 
-	authMW := middleware.RequireAuth(rc, secret, false, nil)
+	authMW := middleware.RequireAuth(rc, st, secret, false, nil)
 	mux := http.NewServeMux()
 
 	// Static assets — needed for browser tests (SW registration, etc.).
@@ -205,6 +259,7 @@ func buildMux(rc *redisclient.Client, renderer *tmpl.Renderer, webFS fs.FS, secr
 	// User profile routes.
 	profileHandler := &handler.ProfileHandler{
 		Redis:         rc,
+		Store:         st,
 		Renderer:      renderer,
 		SessionSecret: secret,
 		Secure:        false,

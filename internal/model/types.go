@@ -9,7 +9,6 @@ type User struct {
 	Name      string `redis:"name"`
 	Email     string `redis:"email"`
 	AvatarURL string `redis:"avatar_url"`
-	CreatedAt string `redis:"created_at"`
 }
 
 // Room represents a chat room.

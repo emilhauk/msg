@@ -10,13 +10,11 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
 
 	"github.com/emilhauk/msg/internal/model"
-	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -78,36 +76,27 @@ func (c *Client) Close() error { return c.rdb.Close() }
 // Sessions
 // ---------------------------------------------------------------------------
 
-// SetSession stores session data for a given token, refreshing TTL.
-// It also records the token in the user's session set so that all sessions
-// can be invalidated when the account is deleted.
-func (c *Client) SetSession(ctx context.Context, token string, user model.User) error {
+func (c *Client) SetSession(ctx context.Context, token, userID string) error {
 	key := "sessions:" + token
 	pipe := c.rdb.Pipeline()
-	pipe.HSet(ctx, key,
-		"id", user.ID,
-		"name", user.Name,
-		"avatar_url", user.AvatarURL,
-	)
+	pipe.HSet(ctx, key, "id", userID)
 	pipe.Expire(ctx, key, sessionTTL)
-	pipe.SAdd(ctx, "users:"+user.ID+":sessions", token)
+	pipe.SAdd(ctx, "users:"+userID+":sessions", token)
 	_, err := pipe.Exec(ctx)
 	return err
 }
 
-// GetSession retrieves session data and refreshes TTL. Returns nil user if not found.
-func (c *Client) GetSession(ctx context.Context, token string) (*model.User, error) {
+func (c *Client) GetSession(ctx context.Context, token string) (string, error) {
 	key := "sessions:" + token
-	vals, err := c.rdb.HGetAll(ctx, key).Result()
-	if err != nil || len(vals) == 0 {
-		return nil, err
+	userID, err := c.rdb.HGet(ctx, key, "id").Result()
+	if errors.Is(err, goredis.Nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	c.rdb.Expire(ctx, key, sessionTTL) //nolint:errcheck
-	return &model.User{
-		ID:        vals["id"],
-		Name:      vals["name"],
-		AvatarURL: vals["avatar_url"],
-	}, nil
+	return userID, nil
 }
 
 // DeleteSession removes a session.
@@ -118,388 +107,6 @@ func (c *Client) DeleteSession(ctx context.Context, token string) error {
 // ---------------------------------------------------------------------------
 // Users
 // ---------------------------------------------------------------------------
-
-// CreateUser writes a new canonical user to Redis and claims the display name
-// in the name index. Only called the first time an identity is seen.
-func (c *Client) CreateUser(ctx context.Context, user model.User) error {
-	if err := c.rdb.HSet(ctx, "users:"+user.ID,
-		"id", user.ID,
-		"name", user.Name,
-		"avatar_url", user.AvatarURL,
-		"email", user.Email,
-		"created_at", user.CreatedAt,
-	).Err(); err != nil {
-		return err
-	}
-	// Best-effort name index claim. The OAuth flow and createuser CLI pre-claim
-	// names with proper uniqueness enforcement; this SetNX is a safety net for
-	// direct callers (e.g. tests).
-	if user.Name != "" {
-		c.rdb.SetNX(ctx, "name_index:"+strings.ToLower(user.Name), user.ID, 0) //nolint:errcheck
-	}
-	return nil
-}
-
-// UpsertUser refreshes the avatar for an existing canonical user. The display
-// name is managed separately via the profile settings and is not overwritten.
-func (c *Client) UpsertUser(ctx context.Context, user model.User) error {
-	return c.rdb.HSet(ctx, "users:"+user.ID,
-		"avatar_url", user.AvatarURL,
-	).Err()
-}
-
-// GetUser retrieves a canonical user by UUID.
-func (c *Client) GetUser(ctx context.Context, id string) (*model.User, error) {
-	vals, err := c.rdb.HGetAll(ctx, "users:"+id).Result()
-	if err != nil || len(vals) == 0 {
-		return nil, err
-	}
-	return &model.User{
-		ID:        vals["id"],
-		Name:      vals["name"],
-		AvatarURL: vals["avatar_url"],
-		Email:     vals["email"],
-		CreatedAt: vals["created_at"],
-	}, nil
-}
-
-// GetUsers retrieves multiple users by UUID in a single pipeline. Missing or
-// empty results are silently skipped. The returned map may have fewer entries
-// than ids when some are not found.
-func (c *Client) GetUsers(ctx context.Context, ids []string) (map[string]*model.User, error) {
-	if len(ids) == 0 {
-		return map[string]*model.User{}, nil
-	}
-	pipe := c.rdb.Pipeline()
-	cmds := make([]*goredis.MapStringStringCmd, len(ids))
-	for i, id := range ids {
-		cmds[i] = pipe.HGetAll(ctx, "users:"+id)
-	}
-	if _, err := pipe.Exec(ctx); err != nil && err != goredis.Nil {
-		return nil, fmt.Errorf("redis: get users pipeline: %w", err)
-	}
-	result := make(map[string]*model.User, len(ids))
-	for i, cmd := range cmds {
-		vals, err := cmd.Result()
-		if err != nil || len(vals) == 0 {
-			continue
-		}
-		result[ids[i]] = &model.User{
-			ID:        vals["id"],
-			Name:      vals["name"],
-			AvatarURL: vals["avatar_url"],
-		}
-	}
-	return result, nil
-}
-
-// GetUserByIdentity looks up the canonical user UUID for a given OAuth identity
-// (provider + provider-scoped user ID), then retrieves the full user record.
-// Returns nil without error when the identity has not been registered before.
-// Handles both Hash keys (new format) and legacy String keys (pre-migration).
-func (c *Client) GetUserByIdentity(ctx context.Context, provider, providerUserID string) (*model.User, error) {
-	key := "identities:" + provider + ":" + providerUserID
-	// Try Hash format first (new format stores user_id as a hash field).
-	canonicalID, err := c.rdb.HGet(ctx, key, "user_id").Result()
-	if err != nil {
-		// Key might be a legacy String or might not exist at all.
-		canonicalID, err = c.rdb.Get(ctx, key).Result()
-		if err == goredis.Nil {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("redis: get identity: %w", err)
-		}
-	}
-	return c.GetUser(ctx, canonicalID)
-}
-
-// GetUserByEmail looks up the canonical user UUID stored in the email index,
-// then retrieves the full user record. Returns nil without error when no user
-// with that email address has been registered via password auth.
-func (c *Client) GetUserByEmail(ctx context.Context, email string) (*model.User, error) {
-	canonicalID, err := c.rdb.Get(ctx, "email_index:"+email).Result()
-	if err == goredis.Nil {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("redis: get email index: %w", err)
-	}
-	return c.GetUser(ctx, canonicalID)
-}
-
-// SetEmailIndex writes email_index:{email} → userID. This is used exclusively
-// by password-auth account creation so that users can be looked up by email at
-// login time.
-func (c *Client) SetEmailIndex(ctx context.Context, email, userID string) error {
-	return c.rdb.Set(ctx, "email_index:"+email, userID, 0).Err()
-}
-
-// SetUserPassword stores a bcrypt hash for the given user.
-func (c *Client) SetUserPassword(ctx context.Context, userID, bcryptHash string) error {
-	return c.rdb.Set(ctx, "users:"+userID+":password", bcryptHash, 0).Err()
-}
-
-// GetUserPassword retrieves the bcrypt hash for the given user. Returns an
-// empty string without error when the user has no password set (OAuth-only account).
-func (c *Client) GetUserPassword(ctx context.Context, userID string) (string, error) {
-	val, err := c.rdb.Get(ctx, "users:"+userID+":password").Result()
-	if err == goredis.Nil {
-		return "", nil
-	}
-	return val, err
-}
-
-// LinkIdentity atomically records that provider:providerUserID maps to the
-// canonical userID (with provider name/avatar) and adds the identity string
-// to the user's identity set.
-func (c *Client) LinkIdentity(ctx context.Context, userID, provider, providerUserID, name, avatarURL string) error {
-	identityKey := "identities:" + provider + ":" + providerUserID
-	identitiesSetKey := "users:" + userID + ":identities"
-	identityMember := provider + ":" + providerUserID
-
-	pipe := c.rdb.Pipeline()
-	pipe.HSet(ctx, identityKey, "user_id", userID, "name", name, "avatar_url", avatarURL)
-	pipe.SAdd(ctx, identitiesSetKey, identityMember)
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-// UpdateIdentityProfile refreshes the provider-stored name and avatar on an
-// existing identity hash without touching the user_id field.
-func (c *Client) UpdateIdentityProfile(ctx context.Context, provider, providerUserID, name, avatarURL string) error {
-	return c.rdb.HSet(ctx, "identities:"+provider+":"+providerUserID,
-		"name", name, "avatar_url", avatarURL,
-	).Err()
-}
-
-// GetUserIdentities returns all identity strings for a user (e.g. "github:123").
-func (c *Client) GetUserIdentities(ctx context.Context, userID string) ([]string, error) {
-	return c.rdb.SMembers(ctx, "users:"+userID+":identities").Result()
-}
-
-// UnlinkIdentity removes a provider identity from a user.
-func (c *Client) UnlinkIdentity(ctx context.Context, userID, provider, providerUserID string) error {
-	pipe := c.rdb.Pipeline()
-	pipe.Del(ctx, "identities:"+provider+":"+providerUserID)
-	pipe.SRem(ctx, "users:"+userID+":identities", provider+":"+providerUserID)
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-// GetIdentityProfiles returns the provider-stored name and avatar for each of
-// the user's linked OAuth identities.
-func (c *Client) GetIdentityProfiles(ctx context.Context, userID string) ([]model.IdentityDetail, error) {
-	members, err := c.rdb.SMembers(ctx, "users:"+userID+":identities").Result()
-	if err != nil {
-		return nil, err
-	}
-	if len(members) == 0 {
-		return nil, nil
-	}
-	pipe := c.rdb.Pipeline()
-	cmds := make([]*goredis.MapStringStringCmd, len(members))
-	for i, m := range members {
-		cmds[i] = pipe.HGetAll(ctx, "identities:"+m)
-	}
-	if _, err := pipe.Exec(ctx); err != nil && err != goredis.Nil {
-		return nil, fmt.Errorf("redis: get identity profiles: %w", err)
-	}
-	var details []model.IdentityDetail
-	for i, cmd := range cmds {
-		vals, err := cmd.Result()
-		if err != nil || len(vals) == 0 {
-			continue
-		}
-		parts := strings.SplitN(members[i], ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		details = append(details, model.IdentityDetail{
-			Provider:       parts[0],
-			ProviderUserID: parts[1],
-			Name:           vals["name"],
-			AvatarURL:      vals["avatar_url"],
-		})
-	}
-	return details, nil
-}
-
-// UpdateUserAvatar updates the avatar URL on the user hash and all active sessions.
-func (c *Client) UpdateUserAvatar(ctx context.Context, userID, newAvatarURL string) error {
-	if err := c.rdb.HSet(ctx, "users:"+userID, "avatar_url", newAvatarURL).Err(); err != nil {
-		return err
-	}
-
-	setKey := "users:" + userID + ":sessions"
-	tokens, _ := c.rdb.SMembers(ctx, setKey).Result()
-	if len(tokens) == 0 {
-		return nil
-	}
-
-	pipe := c.rdb.Pipeline()
-	var stale []string
-	for _, token := range tokens {
-		exists, _ := c.rdb.Exists(ctx, "sessions:"+token).Result()
-		if exists == 0 {
-			stale = append(stale, token)
-			continue
-		}
-		pipe.HSet(ctx, "sessions:"+token, "avatar_url", newAvatarURL)
-	}
-	for _, token := range stale {
-		pipe.SRem(ctx, setKey, token)
-	}
-	_, err := pipe.Exec(ctx)
-	return err
-}
-
-// MigrateIdentityKeys converts legacy String identity keys to Hash format.
-// Old format: identities:{provider}:{id} → String(userID)
-// New format: identities:{provider}:{id} → Hash{user_id, name, avatar_url}
-// This is idempotent and safe to run at startup.
-func (c *Client) MigrateIdentityKeys(ctx context.Context) error {
-	var cursor uint64
-	for {
-		keys, next, err := c.rdb.Scan(ctx, cursor, "identities:*", 100).Result()
-		if err != nil {
-			return fmt.Errorf("scan identities: %w", err)
-		}
-		for _, key := range keys {
-			keyType, err := c.rdb.Type(ctx, key).Result()
-			if err != nil || keyType != "string" {
-				continue // already a Hash or error — skip
-			}
-			userID, err := c.rdb.Get(ctx, key).Result()
-			if err != nil {
-				continue
-			}
-			pipe := c.rdb.Pipeline()
-			pipe.Del(ctx, key)
-			pipe.HSet(ctx, key, "user_id", userID, "name", "", "avatar_url", "")
-			if _, err := pipe.Exec(ctx); err != nil {
-				log.Warn().Err(err).Str("key", key).Msg("migrate identity key")
-			}
-		}
-		cursor = next
-		if cursor == 0 {
-			break
-		}
-	}
-	return nil
-}
-
-// ClaimNameIndex atomically claims a display name for a user. Returns true if
-// the name was successfully claimed (or was already owned by the same user).
-func (c *Client) ClaimNameIndex(ctx context.Context, name, userID string) (bool, error) {
-	key := "name_index:" + strings.ToLower(name)
-	ok, err := c.rdb.SetNX(ctx, key, userID, 0).Result()
-	if err != nil {
-		return false, err
-	}
-	if ok {
-		return true, nil
-	}
-	// Key exists — check if it's already ours (e.g. case change).
-	owner, err := c.rdb.Get(ctx, key).Result()
-	if err != nil {
-		return false, err
-	}
-	if owner == userID {
-		return true, nil
-	}
-	return false, nil
-}
-
-func (c *Client) ClaimUniqueName(ctx context.Context, baseName, userID string) string {
-	if baseName == "" {
-		baseName = "User"
-	}
-	if ok, _ := c.ClaimNameIndex(ctx, baseName, userID); ok {
-		return baseName
-	}
-	for i := 1; i <= 99; i++ {
-		candidate := baseName + strconv.Itoa(i)
-		if ok, _ := c.ClaimNameIndex(ctx, candidate, userID); ok {
-			return candidate
-		}
-	}
-	fallback := baseName + "-" + userID[:8]
-	if ok, _ := c.ClaimNameIndex(ctx, fallback, userID); !ok {
-		log.Warn().Str("baseName", baseName).Str("userID", userID).Msg("could not claim unique display name")
-	}
-	return fallback
-}
-
-// DeleteNameIndex releases a display name.
-func (c *Client) DeleteNameIndex(ctx context.Context, name string) error {
-	return c.rdb.Del(ctx, "name_index:"+strings.ToLower(name)).Err()
-}
-
-// SeedNameIndexes scans all user hashes and creates missing name_index entries.
-// This is an idempotent migration that runs at startup so that the uniqueness
-// constraint works for users created before the name index was introduced.
-func (c *Client) SeedNameIndexes(ctx context.Context) error {
-	var cursor uint64
-	for {
-		keys, next, err := c.rdb.Scan(ctx, cursor, "users:*", 100).Result()
-		if err != nil {
-			return fmt.Errorf("scan users: %w", err)
-		}
-		for _, key := range keys {
-			// Skip sub-keys like users:{id}:identities, users:{id}:sessions, etc.
-			if strings.Count(key, ":") != 1 {
-				continue
-			}
-			name, err := c.rdb.HGet(ctx, key, "name").Result()
-			if err != nil || name == "" {
-				continue
-			}
-			id, err := c.rdb.HGet(ctx, key, "id").Result()
-			if err != nil || id == "" {
-				continue
-			}
-			// SetNX — only creates if not already claimed.
-			c.rdb.SetNX(ctx, "name_index:"+strings.ToLower(name), id, 0) //nolint:errcheck
-		}
-		cursor = next
-		if cursor == 0 {
-			break
-		}
-	}
-	return nil
-}
-
-// UpdateUserName updates the display name on the user hash and all active sessions.
-// Expired session tokens are pruned from the tracking set.
-func (c *Client) UpdateUserName(ctx context.Context, userID, newName string) error {
-	if err := c.rdb.HSet(ctx, "users:"+userID, "name", newName).Err(); err != nil {
-		return err
-	}
-
-	setKey := "users:" + userID + ":sessions"
-	tokens, _ := c.rdb.SMembers(ctx, setKey).Result()
-	if len(tokens) == 0 {
-		return nil
-	}
-
-	pipe := c.rdb.Pipeline()
-	var stale []string
-	for _, token := range tokens {
-		exists, _ := c.rdb.Exists(ctx, "sessions:"+token).Result()
-		if exists == 0 {
-			stale = append(stale, token)
-			continue
-		}
-		pipe.HSet(ctx, "sessions:"+token, "name", newName)
-	}
-	// Prune expired session tokens from the tracking set.
-	for _, token := range stale {
-		pipe.SRem(ctx, setKey, token)
-	}
-	_, err := pipe.Exec(ctx)
-	return err
-}
 
 // DeleteUserSessions removes all tracked sessions for a user.
 func (c *Client) DeleteUserSessions(ctx context.Context, userID string) error {
@@ -520,191 +127,25 @@ func (c *Client) DeleteUserSessions(ctx context.Context, userID string) error {
 	return err
 }
 
-// DeleteUser cascade-removes all data associated with a user account.
-func (c *Client) DeleteUser(ctx context.Context, userID string) error {
-	// Collect user data needed for cleanup.
-	userKey := "users:" + userID
-	vals, err := c.rdb.HGetAll(ctx, userKey).Result()
-	if err != nil {
-		return fmt.Errorf("get user: %w", err)
+func (c *Client) DeleteUserData(ctx context.Context, userID string, roomIDs []string) error {
+	if err := c.DeleteUserSessions(ctx, userID); err != nil {
+		return err
 	}
-
-	identities, _ := c.rdb.SMembers(ctx, "users:"+userID+":identities").Result()
-
-	// Remove all sessions first.
-	_ = c.DeleteUserSessions(ctx, userID)
-
 	pipe := c.rdb.Pipeline()
-
-	// Identity mappings.
-	for _, ident := range identities {
-		pipe.Del(ctx, "identities:"+ident)
-	}
-	pipe.Del(ctx, "users:"+userID+":identities")
-
-	// Email index.
-	if email := vals["email"]; email != "" {
-		pipe.Del(ctx, "email_index:"+email)
-	}
-
-	// Name index.
-	if name := vals["name"]; name != "" {
-		pipe.Del(ctx, "name_index:"+strings.ToLower(name))
-	}
-
-	// Password, push subscriptions, mute.
-	pipe.Del(ctx, "users:"+userID+":password")
-	pipe.Del(ctx, "users:"+userID+":push_subscriptions")
 	pipe.Del(ctx, "users:"+userID+":mute_until")
-
-	// Remove from all rooms.
-	roomIDs, _ := c.rdb.ZRange(ctx, "rooms", 0, -1).Result()
+	pipe.Del(ctx, "users:"+userID+":last_room")
 	for _, roomID := range roomIDs {
-		pipe.SRem(ctx, "rooms:"+roomID+":access", userID)
 		pipe.ZRem(ctx, "rooms:"+roomID+":members", userID)
 		pipe.Del(ctx, "users:"+userID+":rooms:"+roomID+":last_active")
 		pipe.Del(ctx, "users:"+userID+":rooms:"+roomID+":viewing")
 	}
-
-	// User hash itself.
-	pipe.Del(ctx, userKey)
-
-	_, err = pipe.Exec(ctx)
+	_, err := pipe.Exec(ctx)
 	return err
 }
 
 // ---------------------------------------------------------------------------
 // Rooms
 // ---------------------------------------------------------------------------
-
-// SeedRoom creates the room if it does not already exist. If the room already
-// has an access list it is left unchanged; otherwise all current room members
-// (from the members ZSet) are migrated into the access Set so that existing
-// deployments keep working after access control is introduced.
-func (c *Client) SeedRoom(ctx context.Context, room model.Room) error {
-	ts := float64(time.Now().Unix())
-	pipe := c.rdb.Pipeline()
-	pipe.ZAddNX(ctx, "rooms", goredis.Z{Score: ts, Member: room.ID})
-	pipe.HSet(ctx, "rooms:"+room.ID, "id", room.ID, "name", room.Name)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return err
-	}
-	// Migrate existing members to the access set (runs once: skipped when
-	// the access set is already populated).
-	accessKey := "rooms:" + room.ID + ":access"
-	n, err := c.rdb.SCard(ctx, accessKey).Result()
-	if err != nil || n > 0 {
-		return err
-	}
-	memberIDs, err := c.rdb.ZRange(ctx, "rooms:"+room.ID+":members", 0, -1).Result()
-	if err != nil || len(memberIDs) == 0 {
-		return err
-	}
-	members := make([]any, len(memberIDs))
-	for i, id := range memberIDs {
-		members[i] = id
-	}
-	return c.rdb.SAdd(ctx, accessKey, members...).Err()
-}
-
-// createRoomMaxRetries is the number of times CreateRoom will retry with a new
-// random ID when a collision is detected.
-const createRoomMaxRetries = 5
-
-// CreateRoom creates a new private room owned by createdByUserID. The creator
-// is automatically added to the room's access list. The room ID is a random
-// 8-character hex string. If the generated ID collides with an existing room,
-// a new ID is generated and the operation is retried up to createRoomMaxRetries
-// times. Returns the created Room.
-func (c *Client) CreateRoom(ctx context.Context, name, createdByUserID string) (model.Room, error) {
-	for attempt := 0; attempt < createRoomMaxRetries; attempt++ {
-		b := make([]byte, 4)
-		if _, err := rand.Read(b); err != nil {
-			return model.Room{}, fmt.Errorf("redis: create room: generate id: %w", err)
-		}
-		id := hex.EncodeToString(b)
-
-		// HSetNX on "id" field: returns false if the hash already exists.
-		created, err := c.rdb.HSetNX(ctx, "rooms:"+id, "id", id).Result()
-		if err != nil {
-			return model.Room{}, fmt.Errorf("redis: create room: check collision: %w", err)
-		}
-		if !created {
-			continue // collision — retry with a new ID
-		}
-
-		ts := float64(time.Now().Unix())
-		pipe := c.rdb.Pipeline()
-		pipe.HSet(ctx, "rooms:"+id, "name", name, "created_by", createdByUserID)
-		pipe.ZAddNX(ctx, "rooms", goredis.Z{Score: ts, Member: id})
-		pipe.SAdd(ctx, "rooms:"+id+":access", createdByUserID)
-		if _, err := pipe.Exec(ctx); err != nil {
-			return model.Room{}, fmt.Errorf("redis: create room: %w", err)
-		}
-		return model.Room{ID: id, Name: name}, nil
-	}
-	return model.Room{}, fmt.Errorf("redis: create room: failed to generate unique id after %d attempts", createRoomMaxRetries)
-}
-
-// GetRoom retrieves a room by ID.
-func (c *Client) GetRoom(ctx context.Context, id string) (*model.Room, error) {
-	vals, err := c.rdb.HGetAll(ctx, "rooms:"+id).Result()
-	if err != nil || len(vals) == 0 {
-		return nil, err
-	}
-	return &model.Room{ID: vals["id"], Name: vals["name"]}, nil
-}
-
-// IsRoomAccessible reports whether userID is allowed to access roomID.
-// Access is granted when the user is in the room's access set.
-func (c *Client) IsRoomAccessible(ctx context.Context, roomID, userID string) (bool, error) {
-	return c.rdb.SIsMember(ctx, "rooms:"+roomID+":access", userID).Result()
-}
-
-// AddRoomAccess grants userID access to roomID.
-func (c *Client) AddRoomAccess(ctx context.Context, roomID, userID string) error {
-	return c.rdb.SAdd(ctx, "rooms:"+roomID+":access", userID).Err()
-}
-
-// RemoveRoomAccess revokes userID's access to roomID.
-func (c *Client) RemoveRoomAccess(ctx context.Context, roomID, userID string) error {
-	return c.rdb.SRem(ctx, "rooms:"+roomID+":access", userID).Err()
-}
-
-// GetRoomAccessCount returns the number of users with access to the room.
-func (c *Client) GetRoomAccessCount(ctx context.Context, roomID string) (int64, error) {
-	return c.rdb.SCard(ctx, "rooms:"+roomID+":access").Result()
-}
-
-// GetRoomAccessList returns all user IDs with access to the room.
-func (c *Client) GetRoomAccessList(ctx context.Context, roomID string) ([]string, error) {
-	return c.rdb.SMembers(ctx, "rooms:"+roomID+":access").Result()
-}
-
-// GetAccessibleRooms returns all rooms the given user has access to, ordered
-// by creation time (newest first).
-func (c *Client) GetAccessibleRooms(ctx context.Context, userID string) ([]*model.Room, error) {
-	ids, err := c.rdb.ZRevRange(ctx, "rooms", 0, -1).Result()
-	if err != nil {
-		return nil, err
-	}
-	var rooms []*model.Room
-	for _, id := range ids {
-		ok, err := c.rdb.SIsMember(ctx, "rooms:"+id+":access", userID).Result()
-		if err != nil || !ok {
-			continue
-		}
-		room, err := c.GetRoom(ctx, id)
-		if err != nil || room == nil {
-			continue
-		}
-		// ponytail: direct = fewer than three members; add a room kind field if small groups need to stay groups
-		n, _ := c.rdb.SCard(ctx, "rooms:"+id+":access").Result()
-		room.Direct = n < 3
-		rooms = append(rooms, room)
-	}
-	return rooms, nil
-}
 
 // SetLastRoom records the room the user most recently opened.
 func (c *Client) SetLastRoom(ctx context.Context, userID, roomID string) error {
@@ -718,58 +159,6 @@ func (c *Client) GetLastRoom(ctx context.Context, userID string) (string, error)
 		return "", nil
 	}
 	return val, err
-}
-
-// GetInviteCandidates returns users who appear in other rooms accessible to
-// userID but are not yet in roomID's access list. These are the users that
-// can be invited to the room by @mentioning them in the panel.
-func (c *Client) GetInviteCandidates(ctx context.Context, roomID, userID string) ([]*model.User, error) {
-	accessible, err := c.GetAccessibleRooms(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	// Build set of users already in this room.
-	currentAccess, err := c.GetRoomAccessList(ctx, roomID)
-	if err != nil {
-		return nil, err
-	}
-	current := make(map[string]bool, len(currentAccess)+1)
-	for _, id := range currentAccess {
-		current[id] = true
-	}
-	current[userID] = true // exclude self
-
-	seen := make(map[string]bool)
-	var candidateIDs []string
-	for _, room := range accessible {
-		if room.ID == roomID {
-			continue
-		}
-		members, err := c.GetRoomAccessList(ctx, room.ID)
-		if err != nil {
-			continue
-		}
-		for _, id := range members {
-			if !current[id] && !seen[id] {
-				seen[id] = true
-				candidateIDs = append(candidateIDs, id)
-			}
-		}
-	}
-	if len(candidateIDs) == 0 {
-		return nil, nil
-	}
-	users, err := c.GetUsers(ctx, candidateIDs)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]*model.User, 0, len(users))
-	for _, id := range candidateIDs {
-		if u, ok := users[id]; ok {
-			result = append(result, u)
-		}
-	}
-	return result, nil
 }
 
 // CreateInviteToken creates a single-use invite token for roomID. The token
@@ -805,41 +194,6 @@ func (c *Client) ConsumeInviteToken(ctx context.Context, token string) (roomID s
 	}
 	_ = c.rdb.Del(ctx, key).Err() // single-use: consume immediately
 	return vals["room_id"], true, nil
-}
-
-// GetRoomMembersWithStatus returns enriched member info for the room panel.
-// memberIDs is the list returned by GetRoomAccessList.
-func (c *Client) GetRoomMembersWithStatus(ctx context.Context, roomID string, memberIDs []string) ([]model.RoomMemberStatus, error) {
-	if len(memberIDs) == 0 {
-		return nil, nil
-	}
-	users, err := c.GetUsers(ctx, memberIDs)
-	if err != nil {
-		return nil, err
-	}
-	threshold := time.Now().Add(-activeThreshold).UnixMilli()
-	result := make([]model.RoomMemberStatus, 0, len(memberIDs))
-	for _, id := range memberIDs {
-		u, ok := users[id]
-		if !ok {
-			continue
-		}
-		// IsActive: last_active within the past 5 minutes.
-		lastActive, _, _ := c.GetRoomLastActive(ctx, id, roomID)
-		isActive := !lastActive.IsZero() && lastActive.UnixMilli() >= threshold
-
-		// NotificationsOn: has at least one push subscription AND is not muted.
-		pushCount, _ := c.rdb.HLen(ctx, "users:"+id+":push_subscriptions").Result()
-		muted, _ := c.IsMuted(ctx, id)
-		notifOn := pushCount > 0 && !muted
-
-		result = append(result, model.RoomMemberStatus{
-			User:            u,
-			IsActive:        isActive,
-			NotificationsOn: notifOn,
-		})
-	}
-	return result, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -984,21 +338,10 @@ func (c *Client) DeleteMessage(ctx context.Context, roomID, msgID string) error 
 	return err
 }
 
-// DeleteRoom removes a room and all its messages from Redis. Call this only
-// after verifying that no users remain (or when the last member is leaving).
-func (c *Client) DeleteRoom(ctx context.Context, roomID string) error {
+func (c *Client) DeleteRoomData(ctx context.Context, roomID string) error {
 	msgIDs, err := c.rdb.ZRange(ctx, "rooms:"+roomID+":messages", 0, -1).Result()
 	if err != nil {
-		return fmt.Errorf("redis: delete room: list messages: %w", err)
-	}
-	webhookIDs, err := c.rdb.HKeys(ctx, "rooms:"+roomID+":webhooks").Result()
-	if err != nil {
-		return fmt.Errorf("redis: delete room: list webhooks: %w", err)
-	}
-	for _, id := range webhookIDs {
-		if _, err := c.DeleteWebhook(ctx, roomID, id); err != nil {
-			return fmt.Errorf("redis: delete room: %w", err)
-		}
+		return fmt.Errorf("redis: delete room data: list messages: %w", err)
 	}
 	pipe := c.rdb.Pipeline()
 	for _, msgID := range msgIDs {
@@ -1009,109 +352,8 @@ func (c *Client) DeleteRoom(ctx context.Context, roomID string) error {
 	}
 	pipe.Del(ctx, "rooms:"+roomID+":messages")
 	pipe.Del(ctx, "rooms:"+roomID+":members")
-	pipe.Del(ctx, "rooms:"+roomID+":access")
-	pipe.Del(ctx, "rooms:"+roomID)
-	pipe.ZRem(ctx, "rooms", roomID)
 	_, err = pipe.Exec(ctx)
 	return err
-}
-
-// ---------------------------------------------------------------------------
-// Webhooks
-// ---------------------------------------------------------------------------
-
-const (
-	MaxWebhooksPerRoom = 20
-	webhookAvatarURL   = "/static/favicon.svg"
-)
-
-var ErrTooManyWebhooks = errors.New("redis: room has too many webhooks")
-
-func webhookKey(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return "webhooks:" + hex.EncodeToString(sum[:])
-}
-
-func (c *Client) CreateWebhook(ctx context.Context, roomID, name, createdByUserID string) (token string, err error) {
-	count, err := c.rdb.HLen(ctx, "rooms:"+roomID+":webhooks").Result()
-	if err != nil {
-		return "", fmt.Errorf("redis: create webhook: %w", err)
-	}
-	if count >= MaxWebhooksPerRoom {
-		return "", ErrTooManyWebhooks
-	}
-
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("redis: create webhook: %w", err)
-	}
-	token = hex.EncodeToString(b)
-	key := webhookKey(token)
-
-	id := uuid.New().String()
-	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	displayName := c.ClaimUniqueName(ctx, name, id)
-	if err := c.CreateUser(ctx, model.User{ID: id, Name: displayName, AvatarURL: webhookAvatarURL, CreatedAt: now}); err != nil {
-		_ = c.DeleteNameIndex(ctx, displayName)
-		return "", fmt.Errorf("redis: create webhook: %w", err)
-	}
-
-	pipe := c.rdb.TxPipeline()
-	pipe.HSet(ctx, "identities:webhook:"+id, "user_id", id, "name", displayName, "avatar_url", webhookAvatarURL)
-	pipe.SAdd(ctx, "users:"+id+":identities", "webhook:"+id)
-	pipe.HSet(ctx, key, "id", id, "room_id", roomID, "created_by", createdByUserID, "created_at", now)
-	pipe.HSet(ctx, "rooms:"+roomID+":webhooks", id, key)
-	if _, err := pipe.Exec(ctx); err != nil {
-		_ = c.DeleteUser(ctx, id)
-		return "", fmt.Errorf("redis: create webhook: %w", err)
-	}
-	return token, nil
-}
-
-func (c *Client) GetWebhookTarget(ctx context.Context, token string) (roomID string, author *model.User, err error) {
-	vals, err := c.rdb.HGetAll(ctx, webhookKey(token)).Result()
-	if err != nil || len(vals) == 0 {
-		return "", nil, err
-	}
-	author, err = c.GetUser(ctx, vals["id"])
-	if err != nil || author == nil {
-		return "", nil, err
-	}
-	return vals["room_id"], author, nil
-}
-
-func (c *Client) GetRoomWebhooks(ctx context.Context, roomID string) ([]*model.User, error) {
-	ids, err := c.rdb.HKeys(ctx, "rooms:"+roomID+":webhooks").Result()
-	if err != nil {
-		return nil, err
-	}
-	users, err := c.GetUsers(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	hooks := make([]*model.User, 0, len(users))
-	for _, u := range users {
-		hooks = append(hooks, u)
-	}
-	sort.Slice(hooks, func(i, j int) bool { return hooks[i].Name < hooks[j].Name })
-	return hooks, nil
-}
-
-func (c *Client) DeleteWebhook(ctx context.Context, roomID, webhookID string) (found bool, err error) {
-	key, err := c.rdb.HGet(ctx, "rooms:"+roomID+":webhooks", webhookID).Result()
-	if errors.Is(err, goredis.Nil) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("redis: delete webhook: %w", err)
-	}
-	pipe := c.rdb.TxPipeline()
-	pipe.Del(ctx, key)
-	pipe.HDel(ctx, "rooms:"+roomID+":webhooks", webhookID)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return false, fmt.Errorf("redis: delete webhook: %w", err)
-	}
-	return true, c.DeleteUser(ctx, webhookID)
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,9 +418,11 @@ func (c *Client) ToggleReaction(ctx context.Context, msgID, emoji, userID string
 	return c.getReactionCounts(ctx, msgID)
 }
 
+type UserLookup func(ctx context.Context, ids []string) (map[string]*model.User, error)
+
 // GetReactions returns the reactions for msgID with the ReactedByMe flag set
 // for the given userID.
-func (c *Client) GetReactions(ctx context.Context, msgID, userID string) ([]model.Reaction, error) {
+func (c *Client) GetReactions(ctx context.Context, msgID, userID string, lookup UserLookup) ([]model.Reaction, error) {
 	counts, err := c.getReactionCounts(ctx, msgID)
 	if err != nil {
 		return nil, err
@@ -1238,7 +482,7 @@ func (c *Client) GetReactions(ctx context.Context, msgID, userID string) ([]mode
 	for uid := range uniqueIDs {
 		allUniqueIDs = append(allUniqueIDs, uid)
 	}
-	users, err := c.GetUsers(ctx, allUniqueIDs)
+	users, err := lookup(ctx, allUniqueIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -1360,35 +604,6 @@ func (c *Client) TouchRoomMember(ctx context.Context, roomID, userID string) err
 // ordered by most-recently-active first.
 func (c *Client) GetRoomMembers(ctx context.Context, roomID string) ([]string, error) {
 	return c.rdb.ZRevRange(ctx, "rooms:"+roomID+":members", 0, -1).Result()
-}
-
-// ---------------------------------------------------------------------------
-// Push subscriptions
-// ---------------------------------------------------------------------------
-
-// SavePushSubscription stores a Web Push subscription for a user.
-// The subscription JSON is keyed by its endpoint URL (which is unique per browser/device).
-func (c *Client) SavePushSubscription(ctx context.Context, userID, endpoint, subscriptionJSON string) error {
-	return c.rdb.HSet(ctx, "users:"+userID+":push_subscriptions", endpoint, subscriptionJSON).Err()
-}
-
-// DeletePushSubscription removes a specific push subscription by endpoint.
-func (c *Client) DeletePushSubscription(ctx context.Context, userID, endpoint string) error {
-	return c.rdb.HDel(ctx, "users:"+userID+":push_subscriptions", endpoint).Err()
-}
-
-// GetPushSubscriptions returns all push subscription JSON strings for a user.
-func (c *Client) GetPushSubscriptions(ctx context.Context, userID string) ([]string, error) {
-	vals, err := c.rdb.HVals(ctx, "users:"+userID+":push_subscriptions").Result()
-	if err != nil {
-		return nil, err
-	}
-	return vals, nil
-}
-
-// GetAllPushSubscriptions returns a map of endpoint → subscriptionJSON for a user.
-func (c *Client) GetAllPushSubscriptions(ctx context.Context, userID string) (map[string]string, error) {
-	return c.rdb.HGetAll(ctx, "users:"+userID+":push_subscriptions").Result()
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,6 +746,11 @@ func (c *Client) GetRoomLastActive(ctx context.Context, userID, roomID string) (
 	return time.UnixMilli(ms), true, nil
 }
 
+func (c *Client) IsRoomActive(ctx context.Context, userID, roomID string) bool {
+	lastActive, found, _ := c.GetRoomLastActive(ctx, userID, roomID)
+	return found && time.Since(lastActive) <= activeThreshold
+}
+
 // SetRoomViewing records that the user is actively viewing the room.
 // The key expires after roomViewingTTL; the heartbeat must refresh it to keep
 // it alive. When the user leaves (visibilitychange → hidden) the client sends
@@ -1590,20 +810,6 @@ func (c *Client) BroadcastMemberStatus(ctx context.Context, roomID, userID strin
 		return fmt.Errorf("redis: marshal member status: %w", err)
 	}
 	return c.Publish(ctx, roomID, "memberstatus:"+string(data))
-}
-
-// BroadcastMemberStatusAllRooms publishes a memberstatus event for a user to every room they have access to.
-func (c *Client) BroadcastMemberStatusAllRooms(ctx context.Context, userID string) error {
-	rooms, err := c.GetAccessibleRooms(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("redis: get accessible rooms for broadcast: %w", err)
-	}
-	for _, room := range rooms {
-		if err := c.BroadcastMemberStatus(ctx, room.ID, userID, true); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ---------------------------------------------------------------------------

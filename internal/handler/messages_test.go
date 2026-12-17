@@ -24,11 +24,11 @@ import (
 )
 
 var (
-	alice = model.User{ID: "user-alice", Name: "Alice", Email: "alice@example.com"}
-	bob   = model.User{ID: "user-bob", Name: "Bob", Email: "bob@example.com"}
+	alice = model.User{ID: testutil.UUID("user-alice"), Name: "Alice", Email: "alice@example.com"}
+	bob   = model.User{ID: testutil.UUID("user-bob"), Name: "Bob", Email: "bob@example.com"}
 )
 
-const testRoom = "room1"
+var testRoom = testutil.UUID("room1")
 
 func seedMessage(t *testing.T, ts *testutil.TestServer, user model.User, text string, msOffset int64) model.Message {
 	t.Helper()
@@ -171,7 +171,7 @@ func TestHandleEdit_Own(t *testing.T) {
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
 	// User record needed for hydrateMessages inside HandleEdit.
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 	msg := seedMessage(t, ts, alice, "original text", 0)
 
@@ -223,7 +223,7 @@ func TestHandleHistory_Before(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	// Seed 3 messages spaced 1 second apart.
@@ -246,7 +246,7 @@ func TestHandleHistory_After(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	m1 := seedMessage(t, ts, alice, "msg1", 2000)
@@ -267,7 +267,7 @@ func TestHandleHistory_Latest(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	seedMessage(t, ts, alice, "msg1", 2000)
@@ -351,14 +351,14 @@ func TestHandlePost_PushDelivery(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	// Give bob a subscription pointing at the fake push server.
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 
 	resp := postMsg(t, ts, alice, "hello bob")
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
@@ -387,7 +387,7 @@ func TestHandlePost_PushSkipsSender(t *testing.T) {
 
 	// Only alice has a subscription — she is also the sender, so no push should fire.
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), alice.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), alice.ID, fakePush.URL, subJSON))
 
 	resp := postMsg(t, ts, alice, "just me here")
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
@@ -412,14 +412,14 @@ func TestHandlePost_PushMutedRecipient(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	// Bob has a subscription but has muted notifications.
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 	require.NoError(t, ts.Redis.SetMute(context.Background(), bob.ID, time.Hour))
 
 	resp := postMsg(t, ts, alice, "will bob hear this?")
@@ -444,13 +444,13 @@ func TestHandlePost_PushExpiredSubscription(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 
 	resp := postMsg(t, ts, alice, "ping")
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
@@ -458,7 +458,7 @@ func TestHandlePost_PushExpiredSubscription(t *testing.T) {
 	// Wait for async goroutine to finish and clean up the expired subscription.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		subs, err := ts.Redis.GetAllPushSubscriptions(context.Background(), bob.ID)
+		subs, err := ts.Store.GetPushSubscriptions(context.Background(), bob.ID)
 		require.NoError(t, err)
 		if len(subs) == 0 {
 			return // subscription was cleaned up — success.
@@ -480,13 +480,13 @@ func TestHandlePost_PushSkipsActiveRecipient(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 
 	// Mark bob as actively viewing the room.
 	require.NoError(t, ts.Redis.SetRoomViewing(context.Background(), bob.ID, testRoom))
@@ -514,13 +514,13 @@ func TestHandlePost_PushDeliveredToInactiveRecipient(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 
 	// Bob has no viewing key → push should be delivered.
 	resp := postMsg(t, ts, alice, "hello bob")
@@ -549,13 +549,13 @@ func TestHandlePost_MentionNotification(t *testing.T) {
 	ts := testutil.NewTestServerWithPush(t, sender)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, alice.ID))
 	require.NoError(t, ts.Redis.TouchRoomMember(context.Background(), testRoom, bob.ID))
 
 	subJSON := bobSubscriptionJSON(t, fakePush.URL)
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), bob.ID, fakePush.URL, subJSON))
 
 	// Post a message that @mentions Bob by name.
 	resp := postMsg(t, ts, alice, "@Bob check this out")
@@ -656,7 +656,7 @@ func TestHandlePost_Reply_BroadcastsQuote(t *testing.T) {
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
 	ts.GrantAccess(t, testRoom, bob.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	parent := seedMessage(t, ts, bob, "original question", 1000)
 	cookie := ts.AuthCookie(t, alice)
 
@@ -685,14 +685,14 @@ func TestHandlePost_Reply_BroadcastsQuote(t *testing.T) {
 func TestHandlePost_Reply_OtherRoomRejected(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	ts.SeedRoom(t, model.Room{ID: "other", Name: "Other"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("other"), Name: "Other"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	ts.GrantAccess(t, "other", alice.ID)
+	ts.GrantAccess(t, testutil.UUID("other"), alice.ID)
 	parent := seedMessage(t, ts, alice, "elsewhere", 1000)
 	cookie := ts.AuthCookie(t, alice)
 
 	form := url.Values{"text": {"reply"}, "reply_to": {parent.ID}}
-	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/other/messages", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/"+testutil.UUID("other")+"/messages", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 	resp, err := http.DefaultClient.Do(req)
@@ -704,7 +704,7 @@ func TestHandleRoom_Reply_DeletedParentPlaceholder(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	parent := seedMessage(t, ts, alice, "gone soon", 2000)
 	reply := seedMessage(t, ts, alice, "answer", 1000)
 	reply.ReplyToID = parent.ID
@@ -724,7 +724,7 @@ func TestHandlePost_Reply_AttachmentParentShowsThumb(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	parent := seedMessage(t, ts, alice, "", 1000)
 	parent.AttachmentsJSON = `[{"url":"https://cdn.example/pic.png","content_type":"image/png","filename":"pic"}]`
 	require.NoError(t, ts.Redis.SaveMessage(context.Background(), parent))

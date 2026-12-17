@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ func TestReply_StripHiddenUntilReplyAndClearsOnCancel(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	msg := seedMessageAt(t, ts, alice, roomID, "quote me", time.Now())
 
 	b := newBrowser(t)

@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const reactRoom = "room-reactions"
+var reactRoom = testutil.UUID("room-reactions")
 
 // postReaction sends a POST /rooms/{id}/messages/{msgID}/reactions request as
 // the given user. It is the reaction counterpart of postMessage.
@@ -47,7 +46,7 @@ func TestReaction_SelfReactionVisibleImmediately(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: reactRoom, Name: "Reaction Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, reactRoom, "react to me")
 
@@ -78,8 +77,8 @@ func TestReaction_OtherUserReactionVisible(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: reactRoom, Name: "Reaction Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, reactRoom, bob.ID)
 
 	msg := seedMessage(t, ts, alice, reactRoom, "react to me")
@@ -117,7 +116,7 @@ func TestReaction_EmojiGoesToReaction(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: reactRoom, Name: "Reaction Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, reactRoom, "react to this")
 
@@ -169,7 +168,7 @@ func TestReaction_TooltipConstrainedByMouseover(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: reactRoom, Name: "Reaction Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, reactRoom, alice.ID)
 
 	msg := seedMessage(t, ts, alice, reactRoom, "tooltip boundary test")
@@ -215,7 +214,7 @@ func TestReaction_PickerOpensOnClick(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: reactRoom, Name: "Reaction Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, reactRoom, "click the add button")
 

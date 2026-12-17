@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"net/url"
 	"testing"
 	"time"
@@ -16,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const actionSheetRoom = "room-action-sheet"
+var actionSheetRoom = testutil.UUID("room-action-sheet")
 
 // touchPage creates a page that emulates a touch device (hover: none,
 // maxTouchPoints > 0) so that action-sheet.js activates. The emulation
@@ -115,7 +114,7 @@ func TestActionSheet_PreviewShowsAuthorAndText(t *testing.T) {
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: actionSheetRoom, Name: "Action Sheet Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	now := time.Now()
 	// Two messages from the same author within 5 minutes — second is a continuation.
@@ -221,8 +220,8 @@ func TestActionSheet_HidesEditDeleteForOtherUser(t *testing.T) {
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: actionSheetRoom, Name: "Action Sheet Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 
 	// Bob's message, viewed by Alice.
 	msg := seedMessage(t, ts, bob, actionSheetRoom, "bob says hello")
@@ -272,7 +271,7 @@ func TestActionSheet_ShowsEditDeleteForOwnMessage(t *testing.T) {
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: actionSheetRoom, Name: "Action Sheet Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	msg := seedMessage(t, ts, alice, actionSheetRoom, "my own message")
 

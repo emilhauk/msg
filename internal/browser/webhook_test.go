@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,10 +17,10 @@ import (
 func TestWebhook_CreatePostDeleteFromPanel(t *testing.T) {
 	t.Parallel()
 
-	roomID := "room-webhook"
+	roomID := testutil.UUID("room-webhook")
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Webhooks"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, roomID)

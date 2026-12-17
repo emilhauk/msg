@@ -15,12 +15,13 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
+	"github.com/emilhauk/msg/db"
 	"github.com/emilhauk/msg/internal/auth"
 	"github.com/emilhauk/msg/internal/handler"
 	"github.com/emilhauk/msg/internal/middleware"
-	"github.com/emilhauk/msg/internal/model"
 	redisclient "github.com/emilhauk/msg/internal/redis"
 	"github.com/emilhauk/msg/internal/storage"
+	"github.com/emilhauk/msg/internal/store"
 	"github.com/emilhauk/msg/internal/tmpl"
 	"github.com/emilhauk/msg/internal/webpush"
 )
@@ -63,19 +64,13 @@ func main() {
 	}
 	defer redis.Close()
 
-	// Seed default room.
-	if err := redis.SeedRoom(context.Background(), model.Room{ID: "bemro", Name: "Project BEMRØ"}); err != nil {
-		log.Fatal().Err(err).Msg("seed room")
+	st, err := store.Open(envOrDefault("DATABASE_URL", "mysql://msg:msg@localhost:3306/msg"))
+	if err != nil {
+		log.Fatal().Err(err).Msg("connect to mariadb")
 	}
-
-	// Ensure all existing users have a name_index entry for uniqueness checks.
-	if err := redis.SeedNameIndexes(context.Background()); err != nil {
-		log.Warn().Err(err).Msg("seed name indexes")
-	}
-
-	// Migrate legacy String identity keys to Hash format.
-	if err := redis.MigrateIdentityKeys(context.Background()); err != nil {
-		log.Warn().Err(err).Msg("migrate identity keys")
+	defer st.Close()
+	if err := st.CheckMigrations(context.Background(), db.Migrations); err != nil {
+		log.Fatal().Err(err).Msg("check migrations")
 	}
 
 	// Templates.
@@ -121,6 +116,7 @@ func main() {
 	// Handlers.
 	authHandler := &auth.Handler{
 		Redis:              redis,
+		Store:              st,
 		SessionSecret:      sessionSecret,
 		BaseURL:            baseURL,
 		OpenRegistration:   openRegistration,
@@ -152,6 +148,7 @@ func main() {
 	}
 	passwordHandler := &auth.PasswordHandler{
 		Redis:            redis,
+		Store:            st,
 		SessionSecret:    sessionSecret,
 		BaseURL:          baseURL,
 		OpenRegistration: openRegistration,
@@ -164,27 +161,31 @@ func main() {
 	}
 	roomsHandler := &handler.RoomsHandler{
 		Redis:         redis,
+		Store:         st,
 		Renderer:      renderer,
 		BaseURL:       baseURL,
 		JoinApprovers: joinApprovers,
 	}
 	messagesHandler := &handler.MessagesHandler{
 		Redis:    redis,
+		Store:    st,
 		Renderer: renderer,
 		S3:       s3Client,
 		Push:     pushSender,
 		BaseURL:  baseURL,
 	}
-	reactionsHandler := &handler.ReactionsHandler{Redis: redis, Renderer: renderer}
-	sseHandler := &handler.SSEHandler{Redis: redis, Version: buildVersion}
+	reactionsHandler := &handler.ReactionsHandler{Redis: redis, Store: st, Renderer: renderer}
+	sseHandler := &handler.SSEHandler{Redis: redis, Store: st, Version: buildVersion}
 	notificationsHandler := &handler.NotificationsHandler{
 		Redis:          redis,
+		Store:          st,
 		Push:           pushSender,
 		VAPIDPublicKey: vapidCfg.VAPIDPublicKey,
 	}
 
 	profileHandler := &handler.ProfileHandler{
 		Redis:            redis,
+		Store:            st,
 		Renderer:         renderer,
 		SessionSecret:    sessionSecret,
 		Secure:           strings.HasPrefix(baseURL, "https://"),
@@ -195,7 +196,7 @@ func main() {
 	}
 
 	secure := strings.HasPrefix(baseURL, "https://")
-	authMW := middleware.RequireAuth(redis, sessionSecret, secure, bots)
+	authMW := middleware.RequireAuth(redis, st, sessionSecret, secure, bots)
 
 	mux := http.NewServeMux()
 
@@ -253,6 +254,8 @@ func main() {
 			errMsg = "You are not on the access list. Contact the administrator to request access."
 		case "invalid_credentials":
 			errMsg = "Invalid email or password."
+		case "account_conflict":
+			errMsg = "Your email belongs to an account that uses a different login at this provider. Sign in the way you did before."
 		}
 		renderer.Render(w, http.StatusOK, "login.html", map[string]any{
 			"ErrorMsg":             errMsg,
@@ -313,9 +316,9 @@ func main() {
 
 	// Media upload — only available when S3 is configured.
 	if s3Client != nil {
-		uploadHandler := &handler.UploadHandler{Redis: redis, S3: s3Client}
+		uploadHandler := &handler.UploadHandler{Redis: redis, Store: st, S3: s3Client}
 		mux.Handle("GET /rooms/{id}/upload-url", authMW(http.HandlerFunc(uploadHandler.HandlePresignURL)))
-		transcodeHandler := &handler.TranscodeHandler{Redis: redis, S3: s3Client}
+		transcodeHandler := &handler.TranscodeHandler{Redis: redis, Store: st, S3: s3Client}
 		mux.Handle("POST /rooms/{id}/transcode", authMW(http.HandlerFunc(transcodeHandler.HandleTranscode)))
 	}
 

@@ -95,8 +95,8 @@ func TestAvatarUploadURL_Unauthenticated(t *testing.T) {
 
 func TestUpdateAvatar_ProviderAvatar(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(),
+	ts.SeedUser(t, alice)
+	require.NoError(t, ts.Store.LinkAccount(context.Background(),
 		alice.ID, "github", "gh-123", "Alice GH", "https://github.com/avatars/alice.jpg"))
 	cookie := ts.AuthCookie(t, alice)
 
@@ -109,14 +109,14 @@ func TestUpdateAvatar_ProviderAvatar(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	user, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	user, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "https://github.com/avatars/alice.jpg", user.AvatarURL)
 }
 
 func TestUpdateAvatar_InvalidURL(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	form := url.Values{"avatar_url": {"https://evil.com/hack.jpg"}}
@@ -131,7 +131,7 @@ func TestUpdateAvatar_InvalidURL(t *testing.T) {
 
 func TestUpdateAvatar_S3Avatar_CacheBuster(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	// The S3 public URL for this user's avatar.
@@ -146,7 +146,7 @@ func TestUpdateAvatar_S3Avatar_CacheBuster(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	user, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	user, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 
 	// Stored URL should have the base S3 URL plus a ?v= cache-buster.
@@ -160,7 +160,7 @@ func TestUpdateAvatar_S3Avatar_CacheBuster(t *testing.T) {
 
 func TestUpdateAvatar_S3Avatar_CacheBusterChangesOnResubmit(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	s3URL := ts.S3.PublicURL(storage.AvatarKey(alice.ID))
@@ -174,7 +174,7 @@ func TestUpdateAvatar_S3Avatar_CacheBusterChangesOnResubmit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	user1, _ := ts.Redis.GetUser(context.Background(), alice.ID)
+	user1, _ := ts.Store.GetUser(context.Background(), alice.ID)
 
 	// Second update (same base URL, should get new cache-buster).
 	req2, _ := http.NewRequest("PATCH", ts.Server.URL+"/user/avatar", strings.NewReader(form.Encode()))
@@ -184,7 +184,7 @@ func TestUpdateAvatar_S3Avatar_CacheBusterChangesOnResubmit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
 
-	user2, _ := ts.Redis.GetUser(context.Background(), alice.ID)
+	user2, _ := ts.Store.GetUser(context.Background(), alice.ID)
 
 	assert.NotEqual(t, user1.AvatarURL, user2.AvatarURL,
 		"cache-buster should differ between updates")
@@ -192,7 +192,7 @@ func TestUpdateAvatar_S3Avatar_CacheBusterChangesOnResubmit(t *testing.T) {
 
 func TestUpdateAvatar_S3AvatarWithExistingCacheBuster(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	// Submit an S3 URL that already has an old cache-buster (e.g., from the picker form).
@@ -208,7 +208,7 @@ func TestUpdateAvatar_S3AvatarWithExistingCacheBuster(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	user, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	user, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 
 	// Should strip old cache-buster and append a fresh one.
@@ -220,10 +220,10 @@ func TestUpdateAvatar_S3AvatarWithExistingCacheBuster(t *testing.T) {
 
 func TestUpdateAvatar_ClearAvatar(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), model.User{
+	ts.SeedUser(t, model.User{
 		ID: alice.ID, Name: alice.Name, Email: alice.Email,
 		AvatarURL: "https://github.com/avatars/old.jpg",
-	}))
+	})
 	cookie := ts.AuthCookie(t, alice)
 
 	form := url.Values{"avatar_url": {""}}
@@ -235,14 +235,14 @@ func TestUpdateAvatar_ClearAvatar(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-	user, err := ts.Redis.GetUser(context.Background(), alice.ID)
+	user, err := ts.Store.GetUser(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Empty(t, user.AvatarURL)
 }
 
 func TestUpdateAvatar_S3URLForWrongUser(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	cookie := ts.AuthCookie(t, alice)
 
 	// Try to set avatar to Bob's S3 key.
@@ -268,7 +268,7 @@ func TestProfile_RendersS3Fields(t *testing.T) {
 		ID: alice.ID, Name: alice.Name, Email: alice.Email,
 		AvatarURL: s3URL + "?v=abc123def456",
 	}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), userWithAvatar))
+	ts.SeedUser(t, userWithAvatar)
 	cookie := ts.AuthCookie(t, userWithAvatar)
 
 	req, _ := http.NewRequest("GET", ts.Server.URL+"/user/profile", nil)
@@ -295,8 +295,8 @@ func TestProfile_NoCustomActiveWhenProviderAvatar(t *testing.T) {
 		ID: alice.ID, Name: alice.Name, Email: alice.Email,
 		AvatarURL: "https://github.com/avatars/alice.jpg",
 	}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), userWithGH))
-	require.NoError(t, ts.Redis.LinkIdentity(context.Background(),
+	ts.SeedUser(t, userWithGH)
+	require.NoError(t, ts.Store.LinkAccount(context.Background(),
 		alice.ID, "github", "gh-123", "Alice GH", "https://github.com/avatars/alice.jpg"))
 	cookie := ts.AuthCookie(t, userWithGH)
 

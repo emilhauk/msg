@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -30,8 +29,8 @@ func TestOwnerControls_InitialLoad(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 
 	aliceMsg := seedMessage(t, ts, alice, roomID, "hello from alice")
 	time.Sleep(2 * time.Millisecond) // ensure distinct timestamps
@@ -93,7 +92,7 @@ func TestOwnerControls_SSEInsert_OtherUser(t *testing.T) {
 	}
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: roomID, Name: "Browser Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, roomID, bob.ID)
 
 	b := newBrowser(t)

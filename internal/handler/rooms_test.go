@@ -18,7 +18,7 @@ import (
 )
 
 // approver is a user whose email matches the testutil JoinApprovers list.
-var approver = model.User{ID: "user-approver", Name: "Approver", Email: "approver@example.com"}
+var approver = model.User{ID: testutil.UUID("user-approver"), Name: "Approver", Email: "approver@example.com"}
 
 func TestHandleRoom_Success(t *testing.T) {
 	ts := testutil.NewTestServer(t)
@@ -82,22 +82,22 @@ func TestHandleRoom_UnreadBadge(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 
 	// Two rooms: alice has access to both.
-	ts.SeedRoom(t, model.Room{ID: "room-a", Name: "Room A"})
-	ts.SeedRoom(t, model.Room{ID: "room-b", Name: "Room B"})
-	ts.GrantAccess(t, "room-a", alice.ID)
-	ts.GrantAccess(t, "room-b", alice.ID)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room-a"), Name: "Room A"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room-b"), Name: "Room B"})
+	ts.GrantAccess(t, testutil.UUID("room-a"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room-b"), alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
 	now := time.Now()
 
 	// Set alice's last_active for room-b to "now", then post 3 messages after that.
-	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, "room-b"))
+	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, testutil.UUID("room-b")))
 
 	for i := 1; i <= 3; i++ {
 		ms := now.Add(time.Duration(i) * time.Second).UnixMilli()
 		msg := model.Message{
 			ID:          fmt.Sprintf("%d-%s", ms, "other-user"),
-			RoomID:      "room-b",
+			RoomID:      testutil.UUID("room-b"),
 			UserID:      "other-user",
 			Text:        "hello",
 			CreatedAtMS: fmt.Sprintf("%d", ms),
@@ -106,7 +106,7 @@ func TestHandleRoom_UnreadBadge(t *testing.T) {
 	}
 
 	// Load room-a; the sidebar should show a badge for room-b with count 3.
-	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/room-a", nil)
+	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/"+testutil.UUID("room-a"), nil)
 	req.AddCookie(cookie)
 
 	resp, err := http.DefaultClient.Do(req)
@@ -163,23 +163,23 @@ func TestHandleRoom_NoUnreadBadge_CurrentRoom(t *testing.T) {
 func TestHandleUnreadCounts_ReturnsJSON(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 
-	ts.SeedRoom(t, model.Room{ID: "room-a", Name: "Room A"})
-	ts.SeedRoom(t, model.Room{ID: "room-b", Name: "Room B"})
-	ts.GrantAccess(t, "room-a", alice.ID)
-	ts.GrantAccess(t, "room-b", alice.ID)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room-a"), Name: "Room A"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room-b"), Name: "Room B"})
+	ts.GrantAccess(t, testutil.UUID("room-a"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room-b"), alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
 	now := time.Now()
 
 	// Set alice's last_active for both rooms, then post messages only in room-b.
-	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, "room-a"))
-	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, "room-b"))
+	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, testutil.UUID("room-a")))
+	require.NoError(t, ts.Redis.SetRoomLastActive(context.Background(), alice.ID, testutil.UUID("room-b")))
 
 	for i := 1; i <= 3; i++ {
 		ms := now.Add(time.Duration(i) * time.Second).UnixMilli()
 		msg := model.Message{
 			ID:          fmt.Sprintf("%d-%s", ms, "other-user"),
-			RoomID:      "room-b",
+			RoomID:      testutil.UUID("room-b"),
 			UserID:      "other-user",
 			Text:        "hello",
 			CreatedAtMS: fmt.Sprintf("%d", ms),
@@ -198,8 +198,8 @@ func TestHandleUnreadCounts_ReturnsJSON(t *testing.T) {
 
 	var counts map[string]int
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&counts))
-	assert.Equal(t, 3, counts["room-b"], "room-b should have 3 unread")
-	_, hasRoomA := counts["room-a"]
+	assert.Equal(t, 3, counts[testutil.UUID("room-b")], "room-b should have 3 unread")
+	_, hasRoomA := counts[testutil.UUID("room-a")]
 	assert.False(t, hasRoomA, "room-a should not appear (0 unread)")
 }
 
@@ -237,7 +237,7 @@ func TestHandleCreate_Success(t *testing.T) {
 
 	// Extract roomID from Location and verify the room exists with access for alice.
 	roomID := strings.TrimPrefix(loc, "/rooms/")
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), roomID, alice.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), roomID, alice.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "creator should have access to the new room")
 }
@@ -263,7 +263,7 @@ func TestHandleCreate_EmptyName(t *testing.T) {
 func TestHandlePanel_Success(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, testRoom, alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
@@ -283,8 +283,8 @@ func TestHandlePanel_Success(t *testing.T) {
 func TestHandlePanel_ShowsMembers(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, alice.ID)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	cookie := ts.AuthCookie(t, alice)
@@ -304,7 +304,7 @@ func TestHandlePanel_ShowsMembers(t *testing.T) {
 func TestHandlePanel_CanInviteExternal_Approver(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), approver))
+	ts.SeedUser(t, approver)
 	ts.GrantAccess(t, testRoom, approver.ID)
 	cookie := ts.AuthCookie(t, approver)
 
@@ -322,7 +322,7 @@ func TestHandlePanel_CanInviteExternal_Approver(t *testing.T) {
 func TestHandlePanel_CannotInviteExternal_NonApprover(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, testRoom, alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
@@ -357,21 +357,21 @@ func TestHandlePanel_Forbidden(t *testing.T) {
 func TestHandleAddAccess_ValidCandidate(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	// Two rooms: room1 and room2.
-	ts.SeedRoom(t, model.Room{ID: "room1", Name: "Room 1"})
-	ts.SeedRoom(t, model.Room{ID: "room2", Name: "Room 2"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room1"), Name: "Room 1"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room2"), Name: "Room 2"})
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	// Alice and Bob both have access to room1.
-	ts.GrantAccess(t, "room1", alice.ID)
-	ts.GrantAccess(t, "room1", bob.ID)
+	ts.GrantAccess(t, testutil.UUID("room1"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room1"), bob.ID)
 	// Alice has access to room2, but Bob does not.
-	ts.GrantAccess(t, "room2", alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room2"), alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
 	// Alice adds Bob to room2 — Bob is a valid candidate because they share room1.
 	client := testutil.NoRedirectClient()
 	form := url.Values{"user_id": {bob.ID}}
-	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/room2/access", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/"+testutil.UUID("room2")+"/access", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 
@@ -379,7 +379,7 @@ func TestHandleAddAccess_ValidCandidate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusSeeOther, resp.StatusCode)
 
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), "room2", bob.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), testutil.UUID("room2"), bob.ID)
 	require.NoError(t, err)
 	assert.True(t, ok, "bob should have access to room2 after being invited")
 }
@@ -387,9 +387,9 @@ func TestHandleAddAccess_ValidCandidate(t *testing.T) {
 func TestHandleAddAccess_InvalidCandidate(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	charlie := model.User{ID: "user-charlie", Name: "Charlie", Email: "charlie@example.com"}
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), charlie))
+	charlie := model.User{ID: testutil.UUID("user-charlie"), Name: "Charlie", Email: "charlie@example.com"}
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, charlie)
 	// Alice has access to the room. Charlie exists but shares NO rooms with Alice.
 	ts.GrantAccess(t, testRoom, alice.ID)
 	cookie := ts.AuthCookie(t, alice)
@@ -404,7 +404,7 @@ func TestHandleAddAccess_InvalidCandidate(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
 
 	// Verify Charlie does NOT have access.
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), testRoom, charlie.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), testRoom, charlie.ID)
 	require.NoError(t, err)
 	assert.False(t, ok, "charlie should not have access — not a valid candidate")
 }
@@ -427,22 +427,22 @@ func TestHandleAddAccess_UserNotFound(t *testing.T) {
 
 func TestHandleAddAccess_AlreadyMember(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: "room1", Name: "Room 1"})
-	ts.SeedRoom(t, model.Room{ID: "room2", Name: "Room 2"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room1"), Name: "Room 1"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room2"), Name: "Room 2"})
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	// Alice and Bob share room1 (so Bob is a valid candidate).
-	ts.GrantAccess(t, "room1", alice.ID)
-	ts.GrantAccess(t, "room1", bob.ID)
+	ts.GrantAccess(t, testutil.UUID("room1"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room1"), bob.ID)
 	// Both already have access to room2.
-	ts.GrantAccess(t, "room2", alice.ID)
-	ts.GrantAccess(t, "room2", bob.ID)
+	ts.GrantAccess(t, testutil.UUID("room2"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room2"), bob.ID)
 	cookie := ts.AuthCookie(t, alice)
 
 	// Alice tries to add Bob to room2 — Bob already has access → 409.
 	client := testutil.NoRedirectClient()
 	form := url.Values{"user_id": {bob.ID}}
-	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/room2/access", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/"+testutil.UUID("room2")+"/access", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 
@@ -455,7 +455,7 @@ func TestHandleAddAccess_Forbidden(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	// alice has no access to the room → cannot invite
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, bob)
 	cookie := ts.AuthCookie(t, alice)
 
 	form := url.Values{"user_id": {bob.ID}}
@@ -470,22 +470,22 @@ func TestHandleAddAccess_Forbidden(t *testing.T) {
 
 func TestHandleAddAccess_BroadcastsMemberStatus(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: "room1", Name: "Room 1"})
-	ts.SeedRoom(t, model.Room{ID: "room2", Name: "Room 2"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
-	ts.GrantAccess(t, "room1", alice.ID)
-	ts.GrantAccess(t, "room1", bob.ID)
-	ts.GrantAccess(t, "room2", alice.ID)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room1"), Name: "Room 1"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("room2"), Name: "Room 2"})
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
+	ts.GrantAccess(t, testutil.UUID("room1"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("room1"), bob.ID)
+	ts.GrantAccess(t, testutil.UUID("room2"), alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
-	sub := ts.Redis.Subscribe(context.Background(), "room2")
+	sub := ts.Redis.Subscribe(context.Background(), testutil.UUID("room2"))
 	defer sub.Close()
 	ch := sub.Channel()
 
 	client := testutil.NoRedirectClient()
 	form := url.Values{"user_id": {bob.ID}}
-	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/room2/access", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest("POST", ts.Server.URL+"/rooms/"+testutil.UUID("room2")+"/access", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.AddCookie(cookie)
 
@@ -506,8 +506,8 @@ func TestHandleAddAccess_BroadcastsMemberStatus(t *testing.T) {
 func TestHandleLeave_BroadcastsMemberStatus(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, alice.ID)
 	ts.GrantAccess(t, testRoom, bob.ID)
 	cookie := ts.AuthCookie(t, alice)
@@ -571,7 +571,7 @@ func TestHandleJoin_BroadcastsMemberStatus(t *testing.T) {
 func TestHandleCreateInvite_Approver(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), approver))
+	ts.SeedUser(t, approver)
 	ts.GrantAccess(t, testRoom, approver.ID)
 	cookie := ts.AuthCookie(t, approver)
 
@@ -590,7 +590,7 @@ func TestHandleCreateInvite_Approver(t *testing.T) {
 func TestHandleCreateInvite_NonApprover(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 	ts.GrantAccess(t, testRoom, alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 
@@ -622,7 +622,7 @@ func TestHandleJoin_ValidToken(t *testing.T) {
 	assert.Equal(t, "/rooms/"+testRoom, resp.Header.Get("Location"))
 
 	// Bob should now have access.
-	ok, err := ts.Redis.IsRoomAccessible(context.Background(), testRoom, bob.ID)
+	ok, err := ts.Store.IsRoomAccessible(context.Background(), testRoom, bob.ID)
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -698,14 +698,14 @@ func TestHandleRoot_NoRooms(t *testing.T) {
 
 func TestHandleRoot_RedirectsToLastRoom(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: "first", Name: "First"})
-	ts.SeedRoom(t, model.Room{ID: "second", Name: "Second"})
-	ts.GrantAccess(t, "first", alice.ID)
-	ts.GrantAccess(t, "second", alice.ID)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("first"), Name: "First"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("second"), Name: "Second"})
+	ts.GrantAccess(t, testutil.UUID("first"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("second"), alice.ID)
 	cookie := ts.AuthCookie(t, alice)
 	client := testutil.NoRedirectClient()
 
-	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/first", nil)
+	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/"+testutil.UUID("first"), nil)
 	req.AddCookie(cookie)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
@@ -716,21 +716,21 @@ func TestHandleRoot_RedirectsToLastRoom(t *testing.T) {
 	resp, err = client.Do(req)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusFound, resp.StatusCode)
-	assert.Equal(t, "/rooms/first", resp.Header.Get("Location"))
+	assert.Equal(t, "/rooms/"+testutil.UUID("first"), resp.Header.Get("Location"))
 }
 
 func TestHandleRoom_SidebarSplitsGroupsAndDirect(t *testing.T) {
 	ts := testutil.NewTestServer(t)
-	ts.SeedRoom(t, model.Room{ID: "grp", Name: "Group Room"})
-	ts.SeedRoom(t, model.Room{ID: "dm", Name: "DM Room"})
-	ts.GrantAccess(t, "grp", alice.ID)
-	ts.GrantAccess(t, "grp", bob.ID)
-	ts.GrantAccess(t, "grp", approver.ID)
-	ts.GrantAccess(t, "dm", alice.ID)
-	ts.GrantAccess(t, "dm", bob.ID)
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("grp"), Name: "Group Room"})
+	ts.SeedRoom(t, model.Room{ID: testutil.UUID("dm"), Name: "DM Room"})
+	ts.GrantAccess(t, testutil.UUID("grp"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("grp"), bob.ID)
+	ts.GrantAccess(t, testutil.UUID("grp"), approver.ID)
+	ts.GrantAccess(t, testutil.UUID("dm"), alice.ID)
+	ts.GrantAccess(t, testutil.UUID("dm"), bob.ID)
 	cookie := ts.AuthCookie(t, alice)
 
-	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/grp", nil)
+	req, _ := http.NewRequest("GET", ts.Server.URL+"/rooms/"+testutil.UUID("grp"), nil)
 	req.AddCookie(cookie)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)

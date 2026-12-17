@@ -6,7 +6,7 @@ CLAUDE.md contains stable project knowledge: architecture, decisions, convention
 
 ---
 
-A simple public chat-room web app built with Go and HTMX. Real-time via Server-Sent Events. Redis is the sole data store. One active room ("Project BEMRØ", id `bemro`); the data model supports multiple rooms from day one.
+A simple chat-room web app built with Go and HTMX. Real-time via Server-Sent Events. MariaDB holds the records that must not be lost (users, credentials, rooms, room access, webhooks, push subscriptions). Redis holds messages, reactions, sessions, pub/sub and everything that expires.
 
 ---
 
@@ -18,7 +18,8 @@ A simple public chat-room web app built with Go and HTMX. Real-time via Server-S
 | Frontend | HTMX | No JS framework; vanilla JS only where HTMX cannot reach |
 | Styling | Plain CSS | No Tailwind or CSS frameworks |
 | Real-time | Server-Sent Events | One `/events` SSE endpoint per room |
-| Storage | Redis | All state lives here; no SQL |
+| Storage | MariaDB 11.8 + Redis | Each record lives in exactly one of them; see "Two stores" |
+| Migrations | dbmate | Run by hand; the app refuses to start when one is missing |
 | Auth | OAuth 2.0 / OIDC | GitHub, Google, authentik (OIDC, optional); bots via bearer JWT (optional) |
 | Sessions | Signed cookies | HMAC-SHA256 token; 90-day TTL refreshed on each request |
 | Emoji picker | emoji-picker-element | jsDelivr CDN; cached in IndexedDB |
@@ -31,7 +32,7 @@ A simple public chat-room web app built with Go and HTMX. Real-time via Server-S
 ## Project Layout
 
 ```
-main.go                        # Entry point: wire routes, seed room, serve
+main.go                        # Entry point: connect Redis and MariaDB, check migrations, wire routes, serve
 internal/
   auth/
     oauth.go                   # OAuth flow; github, google, authentik; HandleLogin, HandleCallback, HandleLogout
@@ -39,7 +40,7 @@ internal/
     password.go                # Password auth; PasswordHandler.HandleLogin; POST /auth/password/login
     session.go                 # HMAC cookie sign/verify; SignToken, VerifyToken, SetCookie, ClearCookie
   handler/
-    rooms.go                   # GET / → redirect /rooms/bemro; GET /rooms/{id}
+    rooms.go                   # GET / → last or newest accessible room; GET /rooms/{id}; POST /rooms
     messages.go                # POST /rooms/{id}/messages (204); GET /rooms/{id}/messages (history)
                                #   PATCH /rooms/{id}/messages/{msgID} (author-only edit, 204)
                                #   DELETE /rooms/{id}/messages/{msgID} (author-only, 204)
@@ -59,6 +60,14 @@ internal/
     types.go                   # User, Room, Message, Attachment, Reaction, Unfurl, MessageView
   redis/
     client.go                  # All Redis operations (typed helpers only — no raw commands in handlers)
+  store/
+    store.go                   # MariaDB connection, DATABASE_URL parsing, CheckMigrations, validID
+    users.go                   # users, password_credentials, external_accounts
+    rooms.go                   # rooms, room_access
+    webhooks.go                # webhooks (and their author users)
+    push.go                    # push_subscriptions
+    legacy.go                  # ImportLegacy, used only by cmd/migrate
+    storetest/storetest.go     # New(t): one MariaDB database per test, built from db/migrations
   storage/
     s3.go                      # S3Client: PresignPut, PublicURL, KeyFromURL, DeleteObjects, MediaKey
   webpush/
@@ -66,7 +75,7 @@ internal/
   tmpl/
     render.go                  # Renderer; funcMap (renderText, linkify, reactionData, …); ChromaCSS
   testutil/
-    testutil.go                # NewTestServer, NewTestServerWithPush, AuthCookie, SeedRoom, NoRedirectClient
+    testutil.go                # NewTestServer, NewTestServerWithPush, AuthCookie, SeedUser, SeedRoom, GrantAccess, UUID, NoRedirectClient
   browser/
     browser_test.go            # E2E browser tests (go-rod / headless Chromium)
 web/
@@ -87,7 +96,11 @@ web/
     chime.mp3                  # In-tab notification chime sound
 cmd/
   createuser/main.go           # CLI: provision a password-auth account (email, name, bcrypt hash)
-compose.yml                    # Docker Compose: app + Redis + RedisInsight + MinIO
+  migrate/main.go              # CLI: one-off move from the Redis-only layout to MariaDB; delete after the cutover
+db/
+  migrations/                  # dbmate migrations (-- migrate:up / -- migrate:down)
+  db.go                        # embeds the migrations
+compose.yml                    # Docker Compose: app + Redis + MariaDB + RedisInsight + MinIO; dbmate (profile tools); mariadb-test (profile test)
 Dockerfile / Dockerfile.prod   # Dev and production builds
 .air.toml                      # Air live-reload config (dev)
 ```
@@ -145,25 +158,58 @@ Note: there is no `/avatar/` proxy route. Templates render `avatar_url` directly
 
 ---
 
+## Two stores
+
+Each record lives in exactly one store. Nothing is written to both.
+
+- **MariaDB** holds what must not be lost: users, credentials, rooms, room access, webhooks, push subscriptions. All SQL is in `internal/store`.
+- **Redis** holds what expires or is harmless to lose: sessions, OAuth state, messages and reactions (30 days), invites, mute, unfurl cache, activity (`last_active`, `viewing`, `last_room`, last-post order), and pub/sub. All commands are in `internal/redis/client.go`.
+
+Posting a message is one write plus one `PUBLISH`. Pub/sub stores nothing.
+
+A delete that touches both runs the MariaDB delete first and the Redis cleanup after it, best effort (`DeleteRoomData`, `DeleteUserData`). A failed cleanup only leaves keys that nobody reads.
+
+Handlers hold both clients (`Store`, `Redis`) and compose across them. There is no interface in front of either.
+
+## MariaDB Schema
+
+Source of truth: `db/migrations/`. dbmate also writes a dump to `db/schema.sql`; it is gitignored and nothing reads it.
+
+```
+users                 id (UUID, PK), name (unique), avatar_url, email (unique, nullable), created_at
+password_credentials  user_id (PK, FK users), password_hash (bcrypt, cost 12), created_at, last_asserted_at
+external_accounts     user_id + vendor (PK), reference, name, avatar_url, created_at, last_asserted_at
+                      unique (vendor, reference); vendor is github, google, authentik or bot
+rooms                 id (UUID, PK), name, created_by (FK users, SET NULL), created_at
+room_access           room_id + user_id (PK), created_at
+webhooks              user_id (PK, FK users), room_id (FK rooms), token_hash (unique, sha256 hex), created_by (FK users, SET NULL), created_at
+push_subscriptions    user_id + endpoint_hash (PK), endpoint, subscription (JSON text), created_at
+```
+
+- Foreign keys cascade from `users` and `rooms`, so deleting a user removes its credentials, accounts, access, push subscriptions and (for a webhook's author user) its webhook. `created_by` columns are `SET NULL`: deleting an account must not delete the rooms and webhooks it created.
+- Deleting a room does not cascade to its webhooks' author users, because the user is the parent row. `DeleteRoom` deletes those users first, in the same transaction.
+- Timestamps are `DATETIME(3)` holding UTC. The connection sets `time_zone = '+00:00'`.
+- All tables use `utf8mb4_uca1400_as_ci`: case-insensitive, accent-sensitive. That is the display-name uniqueness rule.
+- `users.email` is the exception: `utf8mb4_nopad_bin`, an exact byte match. Under the table collation a fullwidth letter, a soft hyphen or a trailing space still compares equal, and the email decides which account a login joins. Callers lowercase and trim before storing or looking up.
+- IDs are native `UUID` columns. MariaDB matches a UUID column against any spelling of the same value (upper case, no hyphens, braces), while Redis keys are built from the string in the URL. `store.validID` therefore accepts only the canonical lowercase form; `GetRoom`, `GetUser` and `IsRoomAccessible` treat anything else as not found. Do not remove that check.
+
+### Migrations
+
+dbmate, run by hand: `make db-up` in development, `dbmate up` before starting a new version in production. At startup `store.CheckMigrations` compares the migration files embedded in the binary with `schema_migrations` and refuses to start when one is missing. The app's database user needs no DDL rights.
+
+Tests apply the `-- migrate:up` part of every migration file, so a new migration needs no extra step to reach them.
+
 ## Redis Key Schema
 
 ```
-sessions:{token}                        Hash    id, name, avatar_url; TTL 90 days
+sessions:{token}                        Hash    id (user UUID); TTL 90 days. Older sessions also carry name and avatar_url, which are ignored
 oauth:state:{state}                     String  CSRF state; TTL 10 min (consumed on use)
-users:{uuid}                            Hash    id, name, avatar_url, email, created_at (no TTL)
-users:{uuid}:identities                 Set     "{provider}:{providerUserID}" members (no TTL)
-users:{uuid}:push_subscriptions         Hash    endpoint → subscriptionJSON (no TTL)
 users:{uuid}:mute_until                 String  unix ms timestamp or "forever"; TTL = mute duration (or none)
 users:{uuid}:sessions                   Set     session tokens for this user (no TTL; for cascade delete)
 users:{uuid}:last_room                  String  room ID most recently opened (no TTL); GET / redirects here if still accessible
-identities:{provider}:{providerUserID}  Hash    user_id, name, avatar_url (no TTL; provider profile data); provider is github, google, authentik, bot (providerUserID = JWT sub), or webhook (providerUserID = the webhook user's own uuid)
-name_index:{lowercase_name}             String  canonical uuid (no TTL; for display name uniqueness)
-rooms                                   ZSet    room IDs scored by creation time (unix seconds)
-rooms:{id}                              Hash    id, name
 rooms:{id}:messages                     ZSet    message IDs scored by created_at (unix ms); cleaned on write
 rooms:{id}:members                      ZSet    user IDs scored by last-post time (unix ms); no TTL
-rooms:{id}:webhooks                     Hash    webhook ID → "webhooks:{sha256-of-token}" key (no TTL)
-webhooks:{sha256-of-token}              Hash    id, room_id, created_by, created_at (ms); no TTL; the raw token is never stored
+invites:{token}                         Hash    room_id, created_by, created_at; TTL 30 days; deleted on use
 rooms:{id}:events                       Pub/Sub SSE fan-out channel
 users:{uuid}:events                     Pub/Sub user-level SSE channel (unread badges, future cross-room events)
 messages:{msg-id}                       Hash    id, room_id, user_id, text, kind, attachments (JSON), reply_to (parent msg id or ""), created_at (ms); TTL 30 days
@@ -173,25 +219,32 @@ reactions:{msg-id}:order                ZSet    emoji members scored by unix-ms 
 unfurls:{sha256-of-url}                 String  JSON Unfurl or "null"; TTL 24h (success) / 15 min (failure)
 users:{uuid}:rooms:{roomId}:last_active String  unix ms timestamp; TTL 30 days (reset on each write)
 users:{uuid}:rooms:{roomId}:viewing    String  "1"; TTL 90 s; reset by heartbeat every 60 s; cleared immediately by leave beacon
-users:{uuid}:password                   String  bcrypt hash (cost 12); no TTL; only set for password-auth accounts
-email_index:{email}                     String  canonical uuid; no TTL; written by createuser CLI
 ```
+
+### Sessions
+
+A session holds only the user ID. `RequireAuth` loads the user from MariaDB on every request, so a deleted user is locked out on the next request and a renamed user needs no session rewrite. The user in the request context carries the email.
 
 ### Identity model
 
-`user_id` stored in messages, reactions, and sessions is always a **UUID v4** (the canonical user ID). OAuth provider identities (e.g. `github:12345678`) live only in the `identities:` and `users:{uuid}:identities` keys and are never used as a user identifier elsewhere.
+`user_id` in messages, reactions and sessions is always a **UUID v4**, the `users.id`. Provider accounts live only in `external_accounts` and are never used as a user identifier elsewhere.
 
-- `users:{uuid}` has no `provider` field — provider is identity-level, not user-level.
-- Each identity hash (`identities:{provider}:{id}`) stores the provider's `name` and `avatar_url`, refreshed on every login. The user's **profile** name and avatar are separate fields on `users:{uuid}` and are only changed explicitly through the profile settings UI.
-- On first login, the provider name is copied to the profile with uniqueness enforcement via `name_index`. If the name is already taken, a numeric suffix is appended automatically.
-- Display name uniqueness is enforced by `name_index:{lowercase_name}` — one user may have a given name at a time.
-- Email is **sensitive**: must only be exposed by profile-page endpoints. Do not include it in session hashes, SSE payloads, or any response not scoped to the authenticated user's own profile.
-- Linking a second provider is done explicitly by a logged-in user (via `redis.LinkIdentity`); there is no automatic email-based merge.
-- Email also grants privilege (`JOIN_APPROVER`), so only a provider-verified email may be stored. An authentik login stores no email: its `email_verified` claim is whatever the scope mapping says, and users may be able to edit their own address.
+- A credential is a row in `password_credentials` or `external_accounts`. A user has at most one account per vendor (the primary key), and an account belongs to one user (`unique (vendor, reference)`).
+- Each account row stores the provider's `name` and `avatar_url`, refreshed on every login together with `last_asserted_at`. The user's **profile** name and avatar are separate columns on `users` and only change through the profile settings UI.
+- On first login the provider name becomes the profile name. `store.CreateUser` appends a numeric suffix when the name is taken.
+- **One user per email.** `users.email` is unique. A login resolves in this order (`auth.Handler.resolveUser`): a known `(vendor, reference)` wins; else a user holding the same email gets the new account attached; else a user is created.
+- Because an email selects the account, and also grants privilege (`JOIN_APPROVER`), only a provider-verified address may reach `oauthIdentity.Email`: GitHub's primary verified entry from `/user/emails` (never the public profile email), Google with `email_verified`, authentik with `email_verified` (see below). Loosening any of these is an account takeover.
+- A user's email is set at creation. A later login fills it only when it is empty and no other user holds the address (`SetUserEmailIfEmpty`); it is never replaced. Two existing users are never merged at login time.
+- Email is **sensitive**: expose it only through profile-page endpoints. Do not put it in SSE payloads or any response not scoped to the authenticated user's own profile.
+- A logged-in user can link another provider explicitly (`store.LinkAccount`).
+- Disconnecting a provider removes the account row but does not block that provider: a later login through it with the same verified email attaches it again. The same holds when an address changes hands, since the stored email is never replaced.
+- A login whose email belongs to a user that already has a different account at the same provider is refused (`/login?error=account_conflict`).
 
 ### Authentik login
 
-Enabled when `AUTHENTIK_CLIENT_ID` is set. Endpoints come from OIDC discovery at `AUTHENTIK_ISSUER` on every login (no cache). The flow is authorization code → token endpoint → userinfo, like Google. An authentik login skips `ALLOW_LIST`: access is gated by the application's group binding in authentik.
+Enabled when `AUTHENTIK_CLIENT_ID` is set. Endpoints come from OIDC discovery at `AUTHENTIK_ISSUER` on every login (no cache). The flow is authorization code → token endpoint → userinfo, like Google, with scope `openid profile email`. An authentik login skips `ALLOW_LIST`: access is gated by the application's group binding in authentik.
+
+msg refuses an authentik login unless userinfo has a non-empty `email` and `email_verified: true`. msg cannot see how authentik decided that. Since 2025.10 authentik's default email scope returns `false`; the provider needs an email stage that records the confirmed address and a custom email scope mapping that returns `true` from it, cleared when the address changes. A mapping that always returns `true`, combined with users editing their own address, lets any authentik user take over any msg account.
 
 ### Bots
 
@@ -203,7 +256,9 @@ JWKS is cached in memory: refetched on an unknown `kid` or after 1 h, at most on
 
 `BOT_TOKEN_ISSUER` must be a provider used only for bots, separate from `AUTHENTIK_ISSUER`, so that a person's token is never a candidate.
 
-A bot is an ordinary user with a `bot:{sub}` identity, no email and no session, created on the first valid token and named after `sub` (cut to 50 characters). A bot user is a bot if and only if it has that identity; nothing but `BotVerifier` can link one. Bots reach every `RequireAuth` route. A bot joins a room through an invite link (`GET /join/{token}`).
+A bot is an ordinary user with an external account of vendor `bot` (reference = the JWT `sub`), no email and no session, created on the first valid token and named after `sub` (cut to 50 characters). A user is a bot if and only if it has that account; nothing but `BotVerifier` creates one. Two requests racing to create the same bot are settled by the unique key on `(vendor, reference)`. Bots reach every `RequireAuth` route. A bot joins a room through an invite link (`GET /join/{token}`).
+
+There is no `bots` table. Add one with the first per-bot setting that needs storing.
 
 ---
 
@@ -284,13 +339,13 @@ System messages:
 
 ## Incoming Webhooks
 
-Slack-style, post-only, one room each. The URL `BASE_URL/hooks/{token}` is the credential: the token is 32 random bytes (hex), shown once in the create response, and only its SHA-256 is stored (`webhooks:{sha256}`), so a Redis dump holds no working URLs.
+Slack-style, post-only, one room each. The URL `BASE_URL/hooks/{token}` is the credential: the token is 32 random bytes (hex), shown once in the create response, and only its SHA-256 is stored (`webhooks.token_hash`), so a database dump holds no working URLs.
 
-Each webhook has its own author user: an ordinary `users:{uuid}` record with identity `webhook:{uuid}`, no email, no session, and not in `rooms:{id}:access`. The webhook ID is that user's UUID. Its display name is the webhook name, claimed through `redis.ClaimUniqueName` like any new user (a taken name gets a numeric suffix). Rendering, grouping and attribution need no special case.
+Each webhook has its own author user: an ordinary `users` row with no email, no session, no external account and no `room_access` row. The `webhooks` row is what marks it as a webhook; the webhook ID is that user's UUID. Its display name is the webhook name, suffixed like any new user when taken. Rendering, grouping and attribution need no special case.
 
 `HandleWebhook` posts through `MessagesHandler.saveAndBroadcast`, the same path as `HandlePost` (SSE, unread, unfurl, push), but does not touch `rooms:{id}:members`, `last_active` or `viewing`. Text only: no attachments, no `reply_to`. One webhook has many concurrent callers, so `HandleWebhook` reserves its message ID with `redis.ReserveMessageID` and bumps the millisecond on collision; `HandlePost` does not. `text` is read from the body only, never the query string. Limits: 64 KiB body, 4000 characters of text, 50-character name, 20 webhooks per room.
 
-Any room member may create or delete a webhook. Deleting removes the `webhooks:` key and the author user (`DeleteUser`), so its old messages render as "Unknown". `DeleteWebhook` only accepts IDs present in that room's `rooms:{id}:webhooks`; that lookup is what keeps it from deleting real users. `DeleteRoom` deletes the room's webhooks. Managed in the room panel (`room-panel.html`); other members' open panels do not live-update.
+Any room member may create or delete a webhook. Deleting removes the author user and, by cascade, the `webhooks` row, so its old messages render as "Unknown". `store.DeleteWebhook` deletes through a join on `webhooks.room_id`; that join is what keeps another room's webhook ID, or a real user's ID, from deleting anything. `store.DeleteRoom` deletes the room's webhooks and their author users. Managed in the room panel (`room-panel.html`); other members' open panels do not live-update.
 
 ---
 
@@ -346,8 +401,9 @@ SSE HTML is sent to **every** connected client verbatim — it must never contai
 ### Go
 - Handlers are thin; business logic lives in `internal/` packages.
 - `POST /rooms/{id}/messages` always returns `204 No Content`. Never return rendered HTML from POST — the message is delivered exclusively via SSE to avoid duplicates.
-- All Redis operations go through typed helpers in `internal/redis/client.go`. Never scatter raw Redis commands in handlers.
-- `context.Context` is threaded through all Redis and HTTP calls for proper cancellation.
+- All Redis operations go through typed helpers in `internal/redis/client.go`, and all SQL through typed helpers in `internal/store`. Never scatter raw Redis commands or SQL in handlers.
+- Hand-written SQL on `database/sql` with `go-sql-driver/mysql`. No ORM, no query builder, no generated code.
+- `context.Context` is threaded through all Redis, SQL and HTTP calls for proper cancellation.
 - `middleware.UserFromContext(ctx)` retrieves the authenticated user; always available in protected routes.
 - `model.MessageView` wraps `*model.Message` + `CurrentUserID` for templates that conditionally render owner-only controls.
 - `Renderer.RenderString()` renders partials (SSE fragments) without the base layout and without wrapping in `pageData`.
@@ -367,8 +423,9 @@ No webpack, vite, or any frontend bundler. No TypeScript compilation. No Tailwin
 - **Login providers: GitHub, Google, authentik.** The handler rejects any other provider. Don't add one without a deliberate decision.
 - **Sidebar grouping.** Rooms with fewer than three members in `rooms:{id}:access` are shown under "Direct"; all others under "Groups". Heuristic only — no room kind field exists. Split happens in `HandleRoom` via `Room.Direct`, set by `GetAccessibleRooms`.
 - **Last room.** `HandleRoom` writes `users:{uuid}:last_room` on every render; `HandleRoot` prefers it over the newest room. PWA `start_url` is `/`, so app relaunch lands in the last room.
-- **No room-creation UI.** Rooms are seeded at startup only (`SeedRoom` in `main.go`). `bemro` is the only active room.
-- **No ORM. No SQL.** Redis only, through `internal/redis/client.go`.
+- **Nothing is seeded at startup.** Rooms are created through the UI (`POST /rooms`) and get a UUID v4. A user with no rooms sees `no-rooms.html`. Login redirects to `/`.
+- **MariaDB and Redis, one home per record** (see "Two stores"). Redis stays for good; rebuilding TTLs and fan-out in SQL is not planned.
+- **Messages move to MariaDB in a later step** (decided, not built): all rooms, per-room retention (30 days by default, or keep) enforced by a cron job outside msg, message IDs become UUIDv7, primary key `(room_id, id)`, ordering and pagination on `id`, no sharding or partitioning. Until then messages and reactions stay in Redis with their 30-day TTL.
 - **App shell height is `height: 100%` on `html` and `body`, never `vh`/`dvh`.** In the installed Android PWA, Chrome resolves viewport units at load as if a 56px URL bar existed and does not re-resolve them, which pushed the composer off-screen until a rotation.
 - **iOS home-screen app gets its own height rules** (`@supports (-webkit-touch-callout: none)` + `display-mode: standalone` in `style.css`). iOS reports the page as shorter than the screen by the top safe-area inset (873px of 932px on an iPhone 14 Pro Max), leaving an unused strip under the composer, so `html` is `100lvh` there. While a `textarea`/`input` has focus it goes back to `100%`, because iOS only scrolls the page up by the keyboard height and a full-height page would end under the keyboard; the composer also drops its bottom safe-area padding then.
 - **Viewport meta sets `interactive-widget=resizes-content`.** The on-screen keyboard then resizes the layout (header stays visible, composer sits on the keyboard) instead of only panning the visual viewport. Without it, Chrome Android in a browser tab leaves a blank strip the height of its bottom bar between composer and keyboard. `room/scroll.js` observes `#message-list` so the list re-snaps to the bottom when the keyboard shrinks it. Ignored by iOS Safari.
@@ -384,6 +441,7 @@ No webpack, vite, or any frontend bundler. No TypeScript compilation. No Tailwin
 
 ```
 REDIS_URL              redis://localhost:6379
+DATABASE_URL           mysql://user:pass@host:3306/dbname (the form dbmate uses); default mysql://msg:msg@localhost:3306/msg
 SESSION_SECRET         64-char hex string (32 bytes)
 BASE_URL               public-facing URL, e.g. http://localhost:8080
 PORT                   default 8080
@@ -465,18 +523,24 @@ go build -ldflags "-X main.buildVersion=$(git rev-parse --short HEAD)" .
 ## Testing
 
 ```sh
-make test                                              # lint + Go (short) + E2E browser
-go test ./... -race -timeout 60s -count=1 -short      # unit/integration only
+make test                                              # lint + Go (short) + E2E browser; starts the mariadb-test service
+make test-db                                           # start only the test MariaDB (tmpfs, port 3307)
+go test ./... -race -timeout 120s -count=1 -short     # unit/integration only
 go test ./internal/browser/... -v -timeout 120s       # E2E browser (go-rod / headless Chromium)
 npm run lint                                           # JS linting (oxlint)
 ```
 
 **Shared test helpers** — `internal/testutil/testutil.go`:
-- `NewTestServer(t)` — miniredis + redis client + full mux + `httptest.Server`; all notification routes always wired
+- `NewTestServer(t)` — miniredis + redis client + its own MariaDB database + full mux + `httptest.Server`; all notification routes always wired
 - `NewTestServerWithPush(t, sender)` — same, but wires a push sender for dispatch tests
-- `ts.AuthCookie(t, user)` — seeds a session directly into miniredis, returns signed cookie
+- `ts.AuthCookie(t, user)` — stores the user (`SeedUser`), seeds a session into miniredis, returns signed cookie
+- `ts.SeedUser(t, user)` — inserts the user, or renames an existing row with that ID
 - `ts.SeedRoom(t, room)` — seeds a room record
+- `ts.GrantAccess(t, roomID, userID)` — adds access; creates a placeholder user when the ID is unknown
+- `testutil.UUID("name")` — the same UUID for the same name. User and room IDs must be UUIDs, so fixtures are written `testutil.UUID("room1")`
 - `testutil.NoRedirectClient()` — `*http.Client` that stops at 302
+
+**MariaDB in tests** — `storetest.New(t)` creates a database per test on the server named by `TEST_DATABASE_URL` (default `mysql://root:test@127.0.0.1:3307/`, the compose `mariadb-test` service), applies the migrations in `db/migrations` and drops the database afterwards. Tests fail when the server is unreachable; they do not skip. CI runs the same image as a service container.
 
 **Key patterns:**
 - POST/DELETE/PATCH/reaction toggle all return **204**; tests assert status + verify pub/sub payload by subscribing before issuing the request.

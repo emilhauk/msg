@@ -3,7 +3,6 @@
 package browser_test
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const emojiACRoom = "room-emoji-ac"
+var emojiACRoom = testutil.UUID("room-emoji-ac")
 
 // typeQuery sets the textarea value via JavaScript and dispatches an input event,
 // reliably triggering the autocomplete handler. go-rod's element.Input() inserts
@@ -106,7 +105,7 @@ func TestEmojiAutocomplete(t *testing.T) {
 
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: emojiACRoom, Name: "Emoji AC"})
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
+	ts.SeedUser(t, alice)
 
 	b := newBrowser(t)
 	page := authPage(t, b, ts, alice, emojiACRoom)

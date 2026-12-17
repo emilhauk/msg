@@ -43,7 +43,7 @@ func TestHandleSubscribe(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 
 	// Subscription should appear in Redis.
-	subs, err := ts.Redis.GetAllPushSubscriptions(context.Background(), alice.ID)
+	subs, err := ts.Store.GetPushSubscriptions(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Len(t, subs, 1)
 }
@@ -67,7 +67,7 @@ func TestHandleUnsubscribe(t *testing.T) {
 	endpoint := "https://push.example.com/sub/delete-me"
 
 	// Seed a subscription directly in Redis.
-	require.NoError(t, ts.Redis.SavePushSubscription(context.Background(), alice.ID, endpoint,
+	require.NoError(t, ts.Store.SavePushSubscription(context.Background(), alice.ID, endpoint,
 		`{"endpoint":"`+endpoint+`","keys":{"p256dh":"x","auth":"y"}}`))
 
 	body := `{"endpoint":"` + endpoint + `"}`
@@ -80,7 +80,7 @@ func TestHandleUnsubscribe(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 
 	// Subscription should be gone.
-	subs, err := ts.Redis.GetAllPushSubscriptions(context.Background(), alice.ID)
+	subs, err := ts.Store.GetPushSubscriptions(context.Background(), alice.ID)
 	require.NoError(t, err)
 	assert.Empty(t, subs)
 }
@@ -370,8 +370,8 @@ func TestHandleRoomMembers(t *testing.T) {
 	ts := testutil.NewTestServer(t)
 	ts.SeedRoom(t, model.Room{ID: testRoom, Name: "Test Room"})
 	ts.GrantAccess(t, testRoom, alice.ID)
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), alice))
-	require.NoError(t, ts.Redis.CreateUser(context.Background(), bob))
+	ts.SeedUser(t, alice)
+	ts.SeedUser(t, bob)
 	ts.GrantAccess(t, testRoom, bob.ID)
 
 	// Touch room members so they appear in the members list.

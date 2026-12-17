@@ -22,6 +22,8 @@ func newClient(t *testing.T) (*redisclient.Client, *miniredis.Miniredis) {
 	return rc, mr
 }
 
+func noUsers(context.Context, []string) (map[string]*model.User, error) { return nil, nil }
+
 // ---------------------------------------------------------------------------
 // Sessions
 // ---------------------------------------------------------------------------
@@ -30,37 +32,41 @@ func TestSetGetSession_RoundTrip(t *testing.T) {
 	rc, _ := newClient(t)
 	ctx := context.Background()
 
-	user := model.User{ID: "u1", Name: "Alice", Email: "alice@example.com", AvatarURL: "https://example.com/a.png"}
-	require.NoError(t, rc.SetSession(ctx, "token1", user))
+	require.NoError(t, rc.SetSession(ctx, "token1", "u1"))
 
 	got, err := rc.GetSession(ctx, "token1")
 	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, user.ID, got.ID)
-	assert.Equal(t, user.Name, got.Name)
-	assert.Equal(t, user.AvatarURL, got.AvatarURL)
+	assert.Equal(t, "u1", got)
+}
+
+func TestGetSession_ReadsSessionsWrittenBeforeTheyHeldOnlyAnID(t *testing.T) {
+	rc, mr := newClient(t)
+	mr.HSet("sessions:old", "id", "u1", "name", "Alice", "avatar_url", "https://example.com/a.png")
+
+	got, err := rc.GetSession(context.Background(), "old")
+	require.NoError(t, err)
+	assert.Equal(t, "u1", got)
 }
 
 func TestGetSession_Missing(t *testing.T) {
 	rc, _ := newClient(t)
 	got, err := rc.GetSession(context.Background(), "nonexistent-token")
 	require.NoError(t, err)
-	assert.Nil(t, got)
+	assert.Empty(t, got)
 }
 
 func TestSessionTTL_FastForward(t *testing.T) {
 	rc, mr := newClient(t)
 	ctx := context.Background()
 
-	user := model.User{ID: "u2", Name: "Bob"}
-	require.NoError(t, rc.SetSession(ctx, "token2", user))
+	require.NoError(t, rc.SetSession(ctx, "token2", "u2"))
 
 	// Advance time past the 90-day session TTL.
 	mr.FastForward(91 * 24 * time.Hour)
 
 	got, err := rc.GetSession(ctx, "token2")
 	require.NoError(t, err)
-	assert.Nil(t, got, "session should have expired after 91 days")
+	assert.Empty(t, got, "session should have expired after 91 days")
 }
 
 // ---------------------------------------------------------------------------
@@ -177,31 +183,6 @@ func TestReactionToggle(t *testing.T) {
 // Push subscriptions
 // ---------------------------------------------------------------------------
 
-func TestPushSubscription_CRUD(t *testing.T) {
-	rc, _ := newClient(t)
-	ctx := context.Background()
-	userID := "push-user"
-	endpoint := "https://push.example.com/sub/abc123"
-	subJSON := `{"endpoint":"` + endpoint + `","keys":{"p256dh":"abc","auth":"def"}}`
-
-	// Save subscription.
-	require.NoError(t, rc.SavePushSubscription(ctx, userID, endpoint, subJSON))
-
-	// GetAll should have it.
-	subs, err := rc.GetAllPushSubscriptions(ctx, userID)
-	require.NoError(t, err)
-	require.Len(t, subs, 1)
-	assert.Equal(t, subJSON, subs[endpoint])
-
-	// Delete subscription.
-	require.NoError(t, rc.DeletePushSubscription(ctx, userID, endpoint))
-
-	// GetAll should now be empty.
-	subs, err = rc.GetAllPushSubscriptions(ctx, userID)
-	require.NoError(t, err)
-	assert.Empty(t, subs)
-}
-
 // ---------------------------------------------------------------------------
 // Mute / DND
 // ---------------------------------------------------------------------------
@@ -305,54 +286,6 @@ func TestGetMuteUntil_Timed(t *testing.T) {
 // Rooms
 // ---------------------------------------------------------------------------
 
-func TestCreateRoom_UniqueID(t *testing.T) {
-	rc, _ := newClient(t)
-	ctx := context.Background()
-
-	room, err := rc.CreateRoom(ctx, "Test Room", "creator-1")
-	require.NoError(t, err)
-	assert.Len(t, room.ID, 8, "room ID should be 8 hex chars")
-	assert.Equal(t, "Test Room", room.Name)
-
-	// Creator should have access.
-	ok, err := rc.IsRoomAccessible(ctx, room.ID, "creator-1")
-	require.NoError(t, err)
-	assert.True(t, ok, "creator should have access")
-}
-
-func TestCreateRoom_CollisionRetry(t *testing.T) {
-	rc, mr := newClient(t)
-	ctx := context.Background()
-
-	// Pre-create a room to ensure the hash exists. We can't easily control
-	// the random ID, but we can verify that CreateRoom never overwrites an
-	// existing room by seeding all 8-char hex IDs... that's impractical.
-	// Instead we test the safety property: creating two rooms must produce
-	// distinct IDs and neither overwrites the other.
-	room1, err := rc.CreateRoom(ctx, "Room One", "u1")
-	require.NoError(t, err)
-	room2, err := rc.CreateRoom(ctx, "Room Two", "u2")
-	require.NoError(t, err)
-
-	assert.NotEqual(t, room1.ID, room2.ID, "two rooms should have different IDs")
-
-	// Both rooms should be intact.
-	r1, err := rc.GetRoom(ctx, room1.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Room One", r1.Name)
-
-	r2, err := rc.GetRoom(ctx, room2.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "Room Two", r2.Name)
-
-	// Both should appear in the rooms ZSet.
-	_ = mr // keep mr reference
-	ok1, _ := rc.IsRoomAccessible(ctx, room1.ID, "u1")
-	ok2, _ := rc.IsRoomAccessible(ctx, room2.ID, "u2")
-	assert.True(t, ok1)
-	assert.True(t, ok2)
-}
-
 func TestReactionToggle_ReactedByMe(t *testing.T) {
 	rc, _ := newClient(t)
 	ctx := context.Background()
@@ -371,12 +304,12 @@ func TestReactionToggle_ReactedByMe(t *testing.T) {
 	_, err := rc.ToggleReaction(ctx, msg.ID, "❤️", "user1")
 	require.NoError(t, err)
 
-	reactions, err := rc.GetReactions(ctx, msg.ID, "user1")
+	reactions, err := rc.GetReactions(ctx, msg.ID, "user1", noUsers)
 	require.NoError(t, err)
 	require.Len(t, reactions, 1)
 	assert.True(t, reactions[0].ReactedByMe, "user1 should see ReactedByMe=true")
 
-	reactions2, err := rc.GetReactions(ctx, msg.ID, "user2")
+	reactions2, err := rc.GetReactions(ctx, msg.ID, "user2", noUsers)
 	require.NoError(t, err)
 	require.Len(t, reactions2, 1)
 	assert.False(t, reactions2[0].ReactedByMe, "user2 should see ReactedByMe=false")
@@ -414,7 +347,7 @@ func TestReactionOrdering(t *testing.T) {
 	_, err = rc.ToggleReaction(ctx, msg.ID, "🚀", "user2")
 	require.NoError(t, err)
 
-	reactions, err := rc.GetReactions(ctx, msg.ID, "")
+	reactions, err := rc.GetReactions(ctx, msg.ID, "", noUsers)
 	require.NoError(t, err)
 	require.Len(t, reactions, 4)
 
@@ -436,7 +369,7 @@ func TestReactionOrdering(t *testing.T) {
 		_, err = rc.ToggleReaction(ctx, msg.ID, "🎉", "user1")
 		require.NoError(t, err)
 
-		reactions2, err := rc.GetReactions(ctx, msg.ID, "")
+		reactions2, err := rc.GetReactions(ctx, msg.ID, "", noUsers)
 		require.NoError(t, err)
 		require.Len(t, reactions2, 4)
 
@@ -457,12 +390,6 @@ func TestGetUnreadCounts(t *testing.T) {
 	ctx := context.Background()
 
 	userID := "user-1"
-	roomA := model.Room{ID: "room-a", Name: "A"}
-	roomB := model.Room{ID: "room-b", Name: "B"}
-
-	require.NoError(t, rc.SeedRoom(ctx, roomA))
-	require.NoError(t, rc.SeedRoom(ctx, roomB))
-
 	// Use recent timestamps so SaveMessage's 30-day eviction doesn't remove them.
 	now := time.Now().UnixMilli()
 
